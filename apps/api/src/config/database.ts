@@ -87,10 +87,11 @@ export async function connectToDatabase(
         "MongoDB connected",
       );
     } catch (error: unknown) {
-      connectionPromise = null;
       const reason = redactConnectionDetails(errorMessage(error), uri);
       log.error({ reason }, "MongoDB connection failed");
       throw new Error(`Failed to connect to MongoDB: ${reason}`);
+    } finally {
+      connectionPromise = null;
     }
   })();
 

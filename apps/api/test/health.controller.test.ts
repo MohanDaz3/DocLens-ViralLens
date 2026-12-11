@@ -14,7 +14,7 @@ describe("health response", () => {
     assert.equal(statusCode, 200);
     assert.deepEqual(body, {
       success: true,
-      message: "DocuLens API is running",
+      message: "DocsLens API is running",
       database: { status: "connected" },
       timestamp: "2026-12-11T00:00:00.000Z",
     });

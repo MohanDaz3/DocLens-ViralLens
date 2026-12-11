@@ -5,10 +5,11 @@ import { z } from "zod";
 
 function loadEnvFiles(): void {
   const candidates = [
+    path.resolve(__dirname, "../.env"),
     path.resolve(process.cwd(), ".env"),
     path.resolve(process.cwd(), "../../.env"),
-    path.resolve(__dirname, "../../../.env"),
     path.resolve(__dirname, "../../.env"),
+    path.resolve(__dirname, "../../../.env"),
   ];
   const seen = new Set<string>();
 
@@ -45,23 +46,104 @@ const mongodbUriSchema = z
       "MONGODB_URI must be a mongodb:// or mongodb+srv:// connection string",
   });
 
-const envSchema = z.object({
-  NODE_ENV: z
-    .enum(["development", "test", "production"])
-    .default("development"),
-  PORT: z.coerce.number().int().positive().default(4000),
-  WEB_ORIGIN: z.string().min(1).default("http://localhost:3000"),
-  MONGODB_URI: mongodbUriSchema,
-  JWT_ACCESS_SECRET: optionalString,
-  JWT_REFRESH_SECRET: optionalString,
-  OPENAI_API_KEY: optionalString,
-  OPENAI_EMBEDDING_MODEL: optionalString,
-  OPENAI_CHAT_MODEL: optionalString,
-  STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
-  STORAGE_LOCAL_PATH: z.string().min(1).default("./uploads"),
-  STORAGE_BUCKET: optionalString,
-  STORAGE_REGION: optionalString,
-});
+const documentSizeMb = z.preprocess((value) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}, z.coerce.number().int().positive().max(100).default(20));
+
+function intEnv(fallback: number, min: number, max: number) {
+  return z.preprocess((value) => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+  }, z.coerce.number().int().min(min).max(max).default(fallback));
+}
+
+function chunkNumber(fallback: number, max: number) {
+  return z.preprocess((value) => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+  }, z.coerce.number().int().min(0).max(max).default(fallback));
+}
+
+const envSchema = z
+  .object({
+    NODE_ENV: z
+      .enum(["development", "test", "production"])
+      .default("development"),
+    PORT: z.coerce.number().int().positive().default(4000),
+    WEB_ORIGIN: z.string().min(1).default("http://localhost:3000"),
+    MONGODB_URI: mongodbUriSchema,
+    OPENAI_API_KEY: optionalString,
+    OPENAI_EMBEDDING_MODEL: optionalString,
+    OPENAI_CHAT_MODEL: optionalString,
+    DOCUMENT_STORAGE_PROVIDER: z.preprocess((value) => {
+      if (typeof value !== "string") return value;
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? undefined : trimmed;
+    }, z.string().default("gridfs")),
+    MAX_DOCUMENT_SIZE_MB: documentSizeMb,
+    CHUNK_TARGET_TOKENS: chunkNumber(800, 8192),
+    CHUNK_OVERLAP_TOKENS: chunkNumber(120, 2048),
+    CHUNK_MIN_TOKENS: chunkNumber(40, 2048),
+    CHUNK_ENCODING: z.preprocess((value) => {
+      if (typeof value !== "string") return value;
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? undefined : trimmed;
+    }, z.enum(["cl100k_base", "o200k_base"]).default("cl100k_base")),
+    GEMINI_API_KEY: optionalString,
+    GEMINI_EMBEDDING_MODEL: z.preprocess((value) => {
+      if (typeof value !== "string") return value;
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? undefined : trimmed;
+    }, z.string().min(1).default("gemini-embedding-001")),
+    GEMINI_EMBEDDING_DIMENSIONS: intEnv(768, 768, 768),
+    EMBEDDING_BATCH_SIZE: intEnv(8, 1, 100),
+    EMBEDDING_CONCURRENCY: intEnv(1, 1, 4),
+    EMBEDDING_BATCH_DELAY_MS: intEnv(1000, 0, 60_000),
+    EMBEDDING_TIMEOUT_MS: intEnv(20_000, 1000, 120_000),
+    EMBEDDING_MAX_RETRIES: intEnv(3, 0, 8),
+  })
+  .superRefine((value, context) => {
+    if (value.CHUNK_TARGET_TOKENS < 1) {
+      context.addIssue({
+        code: "custom",
+        path: ["CHUNK_TARGET_TOKENS"],
+        message: "CHUNK_TARGET_TOKENS must be at least 1.",
+      });
+    }
+    if (value.CHUNK_MIN_TOKENS < 1) {
+      context.addIssue({
+        code: "custom",
+        path: ["CHUNK_MIN_TOKENS"],
+        message: "CHUNK_MIN_TOKENS must be at least 1.",
+      });
+    }
+    if (value.CHUNK_OVERLAP_TOKENS >= value.CHUNK_TARGET_TOKENS) {
+      context.addIssue({
+        code: "custom",
+        path: ["CHUNK_OVERLAP_TOKENS"],
+        message: "CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_TARGET_TOKENS.",
+      });
+    }
+    if (value.CHUNK_MIN_TOKENS > value.CHUNK_TARGET_TOKENS) {
+      context.addIssue({
+        code: "custom",
+        path: ["CHUNK_MIN_TOKENS"],
+        message: "CHUNK_MIN_TOKENS must not be larger than CHUNK_TARGET_TOKENS.",
+      });
+    }
+    if (value.DOCUMENT_STORAGE_PROVIDER !== "gridfs") {
+      context.addIssue({
+        code: "custom",
+        path: ["DOCUMENT_STORAGE_PROVIDER"],
+        message:
+          "DOCUMENT_STORAGE_PROVIDER must be gridfs. PDFs are stored in MongoDB GridFS, not on the local filesystem.",
+      });
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

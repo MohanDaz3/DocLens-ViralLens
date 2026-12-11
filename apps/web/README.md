@@ -1,3 +1,3 @@
-# DocuLens Web
+# DocsLens Web
 
-Next.js App Router frontend for DocuLens. Setup, scripts, and environment variables are documented in the repository root [README](../../README.md).
+Next.js App Router frontend for DocsLens. Setup, scripts, and environment variables are documented in the repository root [README](../../README.md).

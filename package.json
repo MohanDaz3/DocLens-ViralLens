@@ -2,7 +2,7 @@
   "name": "doculens",
   "version": "0.1.0",
   "private": true,
-  "description": "DocuLens document intelligence platform",
+  "description": "DocsLens document intelligence platform",
   "workspaces": [
     "apps/*"
   ],
@@ -12,7 +12,7 @@
     "dev:api": "npm run dev -w @doculens/api",
     "build": "npm run build -w @doculens/web && npm run build -w @doculens/api",
     "lint": "npm run lint -w @doculens/web",
-    "test": "npm run test -w @doculens/api"
+    "test": "npm run test -w @doculens/api && npm run test -w @doculens/web"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

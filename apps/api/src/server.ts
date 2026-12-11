@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import path from "node:path";
 import type { Express } from "express";
 import { createApp } from "./app";
+import { authConfig } from "./config/auth";
 import { connectToDatabase, disconnectFromDatabase } from "./config/database";
 import { env } from "./config/env";
 import { logger } from "./utils/logger";
@@ -122,8 +123,12 @@ export async function startServer(
   }
 
   logger.info(
-    { port: deps.port, env: env.NODE_ENV },
-    "DocuLens API listening",
+    {
+      port: deps.port,
+      env: env.NODE_ENV,
+      accessTokenTtl: authConfig.accessExpiresIn,
+    },
+    "DocsLens API listening",
   );
 
   let shuttingDown = false;

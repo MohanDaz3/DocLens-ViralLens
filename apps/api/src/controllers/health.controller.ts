@@ -33,7 +33,7 @@ export function healthResponse(
     statusCode: 200,
     body: {
       success: true,
-      message: "DocuLens API is running",
+      message: "DocsLens API is running",
       database: { status },
       timestamp,
     },

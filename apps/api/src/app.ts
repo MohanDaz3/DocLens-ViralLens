@@ -17,6 +17,7 @@ export function createApp() {
     cors({
       origin: env.WEB_ORIGIN,
       credentials: true,
+      allowedHeaders: ["Content-Type", "Authorization"],
     }),
   );
   app.use(pinoHttp({ logger }));

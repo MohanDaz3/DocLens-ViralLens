@@ -1,10 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f6f4ef;
-  --foreground: #1c1915;
-  --muted: #5e584e;
-  --accent: #0f5c56;
+  --background: #f5f0e7;
+  --foreground: #211d19;
+  --muted: #806e60;
+  --accent: #17665d;
+  --ivory: #f5f0e7;
+  --paper: #fcfaf6;
+  --ink: #211d19;
+  --teal: #17665d;
+  --beige: #e6ded1;
+  --line: #ded8ce;
 }
 
 @theme inline {
@@ -12,12 +18,53 @@
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
+  --color-ivory: var(--ivory);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-teal: var(--teal);
+  --color-beige: var(--beige);
+  --color-line: var(--line);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-playfair);
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), sans-serif;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.rise {
+  animation: rise 0.7s ease both;
+}
+
+.rise-delay {
+  animation-delay: 0.12s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .rise,
+  .rise-delay {
+    animation: none;
+  }
 }
