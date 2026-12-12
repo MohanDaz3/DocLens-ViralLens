@@ -1,6 +1,11 @@
 import type { LibraryDocument, ProcessingJobView } from "@/lib/documents";
 
 export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+const VERCEL_PDF_BYTES = 4 * 1024 * 1024;
+
+export function maxPdfBytes(apiUrl = process.env.NEXT_PUBLIC_API_URL ?? ""): number {
+  return apiUrl.startsWith("https://") ? VERCEL_PDF_BYTES : MAX_PDF_BYTES;
+}
 
 export type AnswerBlock = { kind: "paragraph" | "item"; text: string };
 
@@ -8,11 +13,14 @@ export function workspaceColumns(width: number): "split" | "stacked" {
   return width >= 768 ? "split" : "stacked";
 }
 
-export function uploadRejection(file: { name: string; type: string; size: number }): string | null {
+export function uploadRejection(
+  file: { name: string; type: string; size: number },
+  apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "",
+): string | null {
   if (file.size <= 0) return "The PDF is empty.";
   const looksLikePdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
   if (!looksLikePdf) return "Only PDF files can be uploaded.";
-  if (file.size > MAX_PDF_BYTES) return "This PDF is larger than the upload limit.";
+  if (file.size > maxPdfBytes(apiUrl)) return "This PDF is larger than the upload limit.";
   return null;
 }
 

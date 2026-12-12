@@ -80,6 +80,24 @@ export type AuthConfig = {
   cookieDomain?: string;
 };
 
+function cookieSameSite(source: NodeJS.ProcessEnv, parsed: "lax" | "strict" | "none"): "lax" | "strict" | "none" {
+  const explicit = typeof source.COOKIE_SAME_SITE === "string" && source.COOKIE_SAME_SITE.trim().length > 0;
+  if (!explicit && source.VERCEL === "1") return "none";
+  return parsed;
+}
+
+function cookieSecure(
+  source: NodeJS.ProcessEnv,
+  parsed: { COOKIE_SECURE?: boolean; NODE_ENV?: "development" | "test" | "production"; COOKIE_SAME_SITE: "lax" | "strict" | "none" },
+): boolean {
+  const sameSite = cookieSameSite(source, parsed.COOKIE_SAME_SITE);
+  const secure = parsed.COOKIE_SECURE ?? (parsed.NODE_ENV === "production" || sameSite === "none");
+  if (sameSite === "none" && !secure) {
+    throw new Error("Invalid authentication configuration:\nCOOKIE_SECURE: must be true when COOKIE_SAME_SITE is none");
+  }
+  return secure;
+}
+
 export function parseAuthConfig(source: NodeJS.ProcessEnv): AuthConfig {
   const parsed = authConfigSchema.safeParse(source);
   if (!parsed.success) {
@@ -96,8 +114,8 @@ export function parseAuthConfig(source: NodeJS.ProcessEnv): AuthConfig {
     refreshExpiresIn: parsed.data.JWT_REFRESH_EXPIRES_IN,
     issuer: parsed.data.JWT_ISSUER,
     audience: parsed.data.JWT_AUDIENCE,
-    cookieSameSite: parsed.data.COOKIE_SAME_SITE,
-    cookieSecure: parsed.data.COOKIE_SECURE ?? parsed.data.NODE_ENV === "production",
+    cookieSameSite: cookieSameSite(source, parsed.data.COOKIE_SAME_SITE),
+    cookieSecure: cookieSecure(source, parsed.data),
     cookieDomain: parsed.data.COOKIE_DOMAIN,
   };
 }

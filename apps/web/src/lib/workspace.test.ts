@@ -10,6 +10,7 @@ import {
   messageAlign,
   processingLabel,
   summaryView,
+  maxPdfBytes,
   uploadRejection,
   workspaceColumns,
 } from "./workspace";
@@ -25,6 +26,12 @@ describe("document workspace", () => {
     assert.equal(uploadRejection({ name: "notes.txt", type: "text/plain", size: 20 }), "Only PDF files can be uploaded.");
     assert.equal(uploadRejection({ name: "notes.pdf", type: "application/pdf", size: 21 * 1024 * 1024 }), "This PDF is larger than the upload limit.");
     assert.equal(uploadRejection({ name: "notes.pdf", type: "application/pdf", size: 1200 }), null);
+    assert.equal(maxPdfBytes("http://localhost:4000"), 20 * 1024 * 1024);
+    assert.equal(maxPdfBytes("https://doc-lens-viral-lens.vercel.app"), 4 * 1024 * 1024);
+    assert.equal(
+      uploadRejection({ name: "notes.pdf", type: "application/pdf", size: 5 * 1024 * 1024 }, "https://doc-lens-viral-lens.vercel.app"),
+      "This PDF is larger than the upload limit.",
+    );
   });
 
   it("shows processing stages, a summary, and keyword pills", () => {

@@ -11,7 +11,9 @@ import { parseSearchBody } from "../retrieval/retrieval.validation";
 import type { PageRepository } from "./extraction.types";
 import { extractDocument, processingMessage, type ExtractionDeps } from "./pdf-extraction.service";
 import { env } from "../../config/env";
+import { isVercelRuntime } from "../../config/serverless";
 import { logger } from "../../utils/logger";
+import { runProductionTick } from "../processing/processing.runtime";
 import { prepareOwnedDocument, workspaceStage, type PipelineDeps } from "./document-pipeline";
 import { enqueueDocumentJob, publicJobView, findDocumentJob, listOwnerJobs, retryDocumentJob, retryOverviewJob, cancelDocumentJob, cancelJobsForDeletedDocument } from "../processing/processing-job.store";
 import { claimDocumentOverview, saveDocumentOverview } from "./overview.persistence";
@@ -171,6 +173,13 @@ export function createPagesHandler(store: Pick<DocumentDeps, "store">["store"], 
 export function createProcessingJobsHandler() {
   return async function listJobs(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      if (isVercelRuntime()) {
+        try {
+          await runProductionTick();
+        } catch (error: unknown) {
+          logger.error({ reason: error instanceof Error ? error.name : "Error" }, "Processing tick failed");
+        }
+      }
       const jobs = await listOwnerJobs(ownerId(req));
       res.status(200).json({ success: true, message: "Processing jobs", data: { jobs: jobs.map(publicJobView) } });
     } catch (error: unknown) {

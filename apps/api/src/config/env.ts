@@ -163,7 +163,7 @@ const envSchema = z
     RAG_MAX_QUESTION_CHARS: intEnv(2000, 1, 4000),
     RAG_EXCERPT_CHARS: intEnv(280, 40, 1000),
     PROCESSING_WORKER_SECRET: optionalString,
-    PROCESSING_JOB_LEASE_MS: intEnv(600_000, 30_000, 900_000),
+    PROCESSING_JOB_LEASE_MS: intEnv(process.env.VERCEL === "1" ? 90_000 : 600_000, 30_000, 900_000),
     PROCESSING_JOB_MAX_ATTEMPTS: intEnv(3, 1, 5),
   })
   .superRefine((value, context) => {

@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import { env } from "../../config/env";
+import { vercelUploadBytes } from "../../config/serverless";
 import { requireAuth } from "../../middleware/require-auth";
 import { createDocumentStorage } from "../../storage/create-storage";
 import type { DocumentStorage } from "../../storage/document-storage";
@@ -63,7 +64,7 @@ export function createDocumentsRouter(deps?: Partial<DocumentsRouterDeps>): Rout
     requireAuth: deps?.requireAuth ?? requireAuth,
     storage: deps?.storage ?? createDocumentStorage(env),
     store: deps?.store ?? mongooseDocumentStore,
-    maxBytes: deps?.maxBytes ?? env.MAX_DOCUMENT_SIZE_MB * 1024 * 1024,
+    maxBytes: deps?.maxBytes ?? vercelUploadBytes(env.MAX_DOCUMENT_SIZE_MB * 1024 * 1024),
   };
   const pages = deps?.pages ?? mongoosePageRepository;
   const chunks = deps?.chunks ?? mongooseChunkRepository;

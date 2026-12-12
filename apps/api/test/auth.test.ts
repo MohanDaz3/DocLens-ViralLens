@@ -62,7 +62,18 @@ describe("authentication configuration", () => {
     });
     assert.equal(config.accessExpiresIn, "15m");
     assert.equal(config.refreshExpiresIn, "7d");
+    assert.equal(config.cookieSameSite, "lax");
     assert.notEqual(config.accessSecret, config.refreshSecret);
+  });
+
+  it("uses a secure cross-site refresh cookie on Vercel when SameSite is unset", () => {
+    const config = parseAuthConfig({
+      JWT_ACCESS_SECRET: accessSecret,
+      JWT_REFRESH_SECRET: refreshSecret,
+      VERCEL: "1",
+    });
+    assert.equal(config.cookieSameSite, "none");
+    assert.equal(config.cookieSecure, true);
   });
 
   it("rejects short, placeholder, or identical secrets", () => {

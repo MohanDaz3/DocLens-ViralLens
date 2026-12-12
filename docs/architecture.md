@@ -74,26 +74,34 @@ src/
   routes/        route registration
   utils/         small shared helpers
   app.ts         Express application
-  server.ts      process entrypoint
+  server.ts      local process entrypoint
+  vercel.ts      Vercel function entrypoint
 ```
 
 ## Durable document processing
 
-Upload creates one `ProcessingJob` in MongoDB. The browser reads `GET /api/documents/processing-jobs` and does not advance stages. `npm run dev` starts three processes: the Next.js app, the Express API, and `npm run jobs:work -w @doculens/api`. The worker claims one due job and runs one existing pipeline stage per tick. Closing the browser does not stop that process.
+Upload creates one `ProcessingJob` in MongoDB. Locally, `npm run dev` starts three processes: the Next.js app, the Express API, and `npm run jobs:work -w @doculens/api`. The worker claims one due job and runs one existing pipeline stage per tick. Closing the browser does not stop that local worker.
 
 Local worker settings in `apps/api/.env`:
 
 - `PROCESSING_JOB_LEASE_MS` defaults to `600000` (10 minutes). Allowed range is 30 seconds to 15 minutes.
 - `PROCESSING_JOB_MAX_ATTEMPTS` defaults to `3`.
-- `PROCESSING_WORKER_SECRET` can stay empty locally. `jobs:work` does not use it.
+- `PROCESSING_WORKER_SECRET` can stay empty. `jobs:work` does not use it.
 
-There is no hosted scheduler in this repository, and no deployment URL is configured. Hosted processing does not run until all of the following exist and a live tick has been observed:
+The Vercel demo does not use a worker, cron, or external scheduler. Deploy the API as a second Vercel project with root directory `apps/api`. `api/[[...all]].ts` exports the same Express app and does not call `app.listen()`. `src/server.ts` remains the local `node dist/server.js` entry. MongoDB connections are reused across warm invocations and are not closed at the end of a request.
 
-- The Express API is deployed and reachable at its own origin. This repo does not publish that origin.
-- `PROCESSING_WORKER_SECRET` is set on that API to a long random value. If it is empty, `POST /api/internal/processing/tick` returns 503.
-- An external scheduler or a separate worker process calls that route. The request header is `Authorization: Bearer <PROCESSING_WORKER_SECRET>`. A missing or wrong secret returns 401. The comparison does not log the secret.
-- Call the route about every 15–30 seconds. Each call runs at most one stage, so a new document needs several calls. The scheduler timeout must be long enough for one stage and shorter than the 10-minute lease. A 2-minute timeout fits an embedding batch without letting a dead call hold the job for the full lease.
-- Watch API logs for `job_created`, `job_claimed`, `job_completed`, `job_failed`, `job_stale`, and `jobs_recovered`. Alert on `job_failed` and repeated `jobs_recovered`. Logs do not include page text or the secret.
-- A failed tick stays leased until the lease expires, then the next tick requeues it when attempts remain. The scheduler should retry HTTP 5xx. Do not point two schedulers at the same database unless both use this lease.
+While the library page is open, `GET /api/documents/processing-jobs` runs one pipeline stage and then returns the jobs. Closing the browser stops that progress. A new document needs several open-page polls. On Vercel the unset lease default is 90 seconds, shorter than the local 10 minutes, so a function that hits the 60-second limit can be recovered by a later poll. `POST /api/internal/processing/tick` stays unused on this demo.
 
-`jobs:work` is the local worker. It is not a substitute for the hosted scheduler, and a hosted scheduler is not a substitute for `jobs:work` unless it is actually calling the tick route.
+Frontend project `https://doc-lens-viral-lens.vercel.app`:
+
+- `NEXT_PUBLIC_API_URL=https://doc-lens-viral-lens.vercel.app`
+- `DOCULENS_API_ORIGIN` is the API project origin, with no trailing slash. Next.js proxies `/api` to it, so the refresh cookie stays on the frontend host.
+
+API project:
+
+- `WEB_ORIGIN=https://doc-lens-viral-lens.vercel.app`
+- `MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `GEMINI_API_KEY` are set in the project, not in git.
+- Leave `COOKIE_SAME_SITE` unset. On Vercel the refresh cookie is `SameSite=None` and `Secure`.
+- Uploads are capped at 4 MB because the platform request limit is 4.5 MB. Local uploads stay at 20 MB.
+
+This repository does not publish the API origin. Redeploy the frontend after those variables are set.
