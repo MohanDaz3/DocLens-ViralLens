@@ -25,6 +25,7 @@ export function toPublicDocument(document: StoredDocument): PublicDocument {
     processing: document.processing,
     chunking: document.chunking,
     embedding: document.embedding,
+    overview: document.overview ?? null,
     createdAt: document.createdAt,
     updatedAt: document.updatedAt,
   };
@@ -41,6 +42,11 @@ export async function uploadDocument(
   }
 
   const originalName = sanitizeOriginalName(file.originalname);
+  const existing = await deps.store.findByName(ownerId, originalName);
+  if (existing) {
+    file.stream.resume();
+    throw new HttpError(409, "A document with this name is already in your library.");
+  }
   let source: Awaited<ReturnType<typeof openPdfStream>>;
   try {
     source = await openPdfStream(file.stream, deps.maxBytes);

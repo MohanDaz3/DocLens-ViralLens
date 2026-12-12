@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  classifyDatabaseConnectionError,
   connectToDatabase,
+  DatabaseConnectionError,
   databaseStatusFromReadyState,
   disconnectFromDatabase,
   getDatabaseStatus,
@@ -137,10 +139,164 @@ describe("database connection", { concurrency: 1 }, () => {
 
   it("removes credentials from arbitrary driver errors", () => {
     const redacted = redactConnectionDetails(
-      `Server selection failed: ${secretUri}`,
-      "mongodb://localhost:27017/doculens",
+      `Server selection failed: ${secretUri} password=secret-password authSource=admin`,
+      secretUri,
     );
     assert.equal(redacted.includes("secret-password"), false);
+    assert.equal(redacted.includes("authSource=admin"), false);
+    assert.equal(redacted.includes(secretUri), false);
     assert.match(redacted, /\[redacted\]/);
+  });
+
+  it("classifies driver failures and keeps secrets out of the result", () => {
+    const secret =
+      "mongodb+srv://atlas-user:secret-password@cluster.example.mongodb.net/doculens?authSource=admin&retryWrites=true";
+    const cases: Array<{ category: string; name: string; code: string | null; error: unknown }> = [
+      {
+        category: "authentication",
+        name: "MongoServerError",
+        code: "18",
+        error: {
+          name: "MongoServerError",
+          code: 18,
+          codeName: "AuthenticationFailed",
+          message: `bad auth : authentication failed for secret-password atlas-user ${secret}`,
+        },
+      },
+      {
+        category: "dns",
+        name: "MongoNetworkError",
+        code: "ENOTFOUND",
+        error: {
+          name: "MongoNetworkError",
+          code: "ENOTFOUND",
+          message: `querySrv ENOTFOUND _mongodb._tcp.cluster.example.mongodb.net ${secret}`,
+        },
+      },
+      {
+        category: "server_selection",
+        name: "MongoServerSelectionError",
+        code: null,
+        error: {
+          name: "MongoServerSelectionError",
+          message: `Server selection timed out after 10000 ms ${secret}`,
+        },
+      },
+      {
+        category: "tls",
+        name: "MongoNetworkError",
+        code: "ERR_TLS_CERT_ALTNAME_INVALID",
+        error: {
+          name: "MongoServerSelectionError",
+          message: `Server selection timed out after 10000 ms ${secret}`,
+          reason: {
+            servers: new Map([
+              [
+                "shard.example.mongodb.net:27017",
+                {
+                  error: {
+                    name: "MongoNetworkError",
+                    code: "ERR_TLS_CERT_ALTNAME_INVALID",
+                    message: `TLS handshake failed for secret-password ${secret}`,
+                  },
+                },
+              ],
+            ]),
+          },
+        },
+      },
+      {
+        category: "network",
+        name: "MongoNetworkError",
+        code: "ECONNREFUSED",
+        error: {
+          name: "MongoNetworkError",
+          code: "ECONNREFUSED",
+          message: `connect ECONNREFUSED 127.0.0.1:27017 ${secret}`,
+        },
+      },
+      {
+        category: "invalid_connection_string",
+        name: "MongoParseError",
+        code: null,
+        error: {
+          name: "MongoParseError",
+          message: `Invalid connection string ${secret}`,
+        },
+      },
+      {
+        category: "tls",
+        name: "MongoNetworkError",
+        code: "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR",
+        error: {
+          name: "MongooseServerSelectionError",
+          message: `Server selection timed out after 10000 ms ${secret}`,
+          cause: {
+            name: "MongoNetworkError",
+            message: "connection closed",
+            cause: {
+              name: "Error",
+              code: "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR",
+              message: `tlsv1 alert internal error ${secret} secret-password`,
+            },
+          },
+        },
+      },
+      {
+        category: "driver",
+        name: "MongoServerError",
+        code: "50",
+        error: {
+          name: "MongoServerError",
+          code: 50,
+          message: `operation exceeded time limit ${secret}`,
+        },
+      },
+    ];
+
+    for (const item of cases) {
+      const failure = classifyDatabaseConnectionError(item.error, secret);
+      const encoded = JSON.stringify(failure);
+      assert.equal(failure.category, item.category);
+      assert.equal(failure.name, item.name);
+      assert.equal(failure.code, item.code);
+      assert.equal(encoded.includes("secret-password"), false);
+      assert.equal(encoded.includes("atlas-user"), false);
+      assert.equal(encoded.includes("mongodb+srv://"), false);
+      assert.equal(encoded.includes("authSource=admin"), false);
+      assert.equal(encoded.includes("cluster.example.mongodb.net"), false);
+    }
+  });
+
+  it("logs the failure category without credentials when authentication fails", async () => {
+    const client = fakeClient(0);
+    const log = silentLogger();
+    client.connect = async () => {
+      throw Object.assign(new Error(`bad auth : authentication failed ${secretUri} password=secret-password`), {
+        name: "MongoServerError",
+        code: 18,
+        codeName: "AuthenticationFailed",
+      });
+    };
+
+    await assert.rejects(
+      () => connectToDatabase(client, log),
+      (error: unknown) => {
+        assert.ok(error instanceof DatabaseConnectionError);
+        assert.equal(error.failure.category, "authentication");
+        assert.equal(error.failure.name, "MongoServerError");
+        assert.equal(error.failure.code, "18");
+        assert.equal(error.message.includes("secret-password"), false);
+        assert.equal(error.message.includes(secretUri), false);
+        return true;
+      },
+    );
+
+    const output = log.messages.join("\n");
+    assert.match(output, /MongoDB connection failed/);
+    assert.match(output, /"category":"authentication"/);
+    assert.match(output, /"errorCode":"18"/);
+    assert.equal(output.includes("secret-password"), false);
+    assert.equal(output.includes(secretUri), false);
   });
 });

@@ -476,6 +476,9 @@ function memoryChunks() {
     async findOwned(ownerId: string, documentId: string) {
       return record && record.ownerId === ownerId && record.id === documentId ? record : null;
     },
+    async findByName() {
+      return null;
+    },
     async removeOwned(ownerId: string, documentId: string) {
       if (!record || record.ownerId !== ownerId || record.id !== documentId) return null;
       const removed = record;

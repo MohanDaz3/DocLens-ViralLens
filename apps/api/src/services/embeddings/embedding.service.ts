@@ -1,4 +1,9 @@
-import { classifyProviderError, EmbeddingError, type EmbeddingProvider } from "./embedding-provider";
+import {
+  classifyProviderError,
+  EmbeddingError,
+  type EmbeddingProvider,
+  type ProviderErrorDiagnostics,
+} from "./embedding-provider";
 import type { EmbeddingErrorCategory, EmbeddingTask } from "./embedding.types";
 
 export type EmbedRetryOptions = {
@@ -16,6 +21,7 @@ export type BatchResult = {
   items: BatchItem[];
   stop: boolean;
   category: EmbeddingErrorCategory | null;
+  diagnostics: ProviderErrorDiagnostics | null;
 };
 
 const RETRYABLE = new Set<EmbeddingErrorCategory>(["rate_limit", "transient"]);
@@ -57,7 +63,7 @@ export async function embedTextBatch(
   task: EmbeddingTask,
   options: EmbedRetryOptions,
 ): Promise<BatchResult> {
-  if (texts.length === 0) return { items: [], stop: false, category: null };
+  if (texts.length === 0) return { items: [], stop: false, category: null, diagnostics: null };
   try {
     const vectors = await withEmbeddingRetry(() => provider.embed(task, texts), options);
     if (vectors.length !== texts.length) throw new EmbeddingError("malformed");
@@ -65,25 +71,38 @@ export async function embedTextBatch(
       items: vectors.map((vector) => ({ vector, action: "save" as const })),
       stop: false,
       category: null,
+      diagnostics: null,
     };
   } catch (error: unknown) {
     const classified = classifyProviderError(error);
-    if ((classified.category === "malformed" || classified.category === "invalid") && texts.length > 1) {
+    if ((classified.category === "malformed" || classified.category === "invalid") && classified.splitsBatch && texts.length > 1) {
       return embedIndividually(provider, texts, task, options);
     }
-    if (classified.category === "auth" || classified.category === "rate_limit" || classified.category === "transient" || classified.category === "missing_key") {
+    if (stopsBatch(classified)) {
       return {
         items: texts.map(() => ({ vector: null, action: "release" as const })),
         stop: true,
         category: classified.category,
+        diagnostics: classified.diagnostics,
       };
     }
     return {
       items: texts.map(() => ({ vector: null, action: "fail" as const })),
       stop: false,
       category: classified.category,
+      diagnostics: classified.diagnostics,
     };
   }
+}
+
+function stopsBatch(error: EmbeddingError): boolean {
+  return (
+    error.category === "auth" ||
+    error.category === "rate_limit" ||
+    error.category === "transient" ||
+    error.category === "missing_key" ||
+    !error.splitsBatch
+  );
 }
 
 async function embedIndividually(
@@ -93,6 +112,8 @@ async function embedIndividually(
   options: EmbedRetryOptions,
 ): Promise<BatchResult> {
   const items: BatchItem[] = [];
+  let failureCategory: EmbeddingErrorCategory | null = null;
+  let diagnostics: ProviderErrorDiagnostics | null = null;
   for (let index = 0; index < texts.length; index += 1) {
     const text = texts[index] ?? "";
     try {
@@ -105,21 +126,18 @@ async function embedIndividually(
       items.push({ vector, action: "save" });
     } catch (error: unknown) {
       const classified = classifyProviderError(error);
-      if (
-        classified.category === "auth" ||
-        classified.category === "rate_limit" ||
-        classified.category === "transient" ||
-        classified.category === "missing_key"
-      ) {
+      if (stopsBatch(classified)) {
         for (let rest = index; rest < texts.length; rest += 1) {
           items.push({ vector: null, action: "release" });
         }
-        return { items, stop: true, category: classified.category };
+        return { items, stop: true, category: classified.category, diagnostics: classified.diagnostics };
       }
       items.push({ vector: null, action: "fail" });
+      failureCategory ??= classified.category;
+      diagnostics ??= classified.diagnostics;
     }
   }
-  return { items, stop: false, category: null };
+  return { items, stop: false, category: failureCategory, diagnostics };
 }
 
 export async function embedQuery(text: string, provider: EmbeddingProvider, options: EmbedRetryOptions): Promise<number[]> {

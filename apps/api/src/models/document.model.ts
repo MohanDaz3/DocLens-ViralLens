@@ -4,6 +4,7 @@ const storageProviders = ["gridfs", "local"] as const;
 const documentStatuses = ["uploaded", "processing", "ready", "failed", "ocr_required"] as const;
 const chunkingStatuses = ["pending", "processing", "ready", "failed", "skipped"] as const;
 const embeddingStatuses = ["pending", "processing", "ready", "failed"] as const;
+const overviewStatuses = ["pending", "processing", "ready", "failed"] as const;
 
 const processingSchema = new Schema(
   {
@@ -123,12 +124,27 @@ const documentSchema = new Schema(
       required: false,
       select: false,
     },
+    overview: {
+      type: new Schema(
+        {
+          status: { type: String, enum: overviewStatuses, required: true },
+          summary: { type: String, required: false, default: null },
+          keywords: { type: [String], required: true, default: [] },
+          version: { type: String, required: true },
+          message: { type: String, required: false, default: null },
+          errorCategory: { type: String, required: false, default: null },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
   },
   {
     timestamps: true,
   },
 );
 
+documentSchema.index({ owner: 1, originalName: 1 });
 documentSchema.index({ owner: 1, createdAt: -1 });
 documentSchema.index({ owner: 1, status: 1, createdAt: -1 });
 

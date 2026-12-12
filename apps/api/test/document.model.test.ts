@@ -49,6 +49,7 @@ describe("Document model", () => {
 
   it("indexes the library by owner and creation date", () => {
     const indexes = DocumentModel.schema.indexes().map(([fields]) => fields);
+    assert.ok(indexes.some((fields) => fields.owner === 1 && fields.originalName === 1));
     assert.ok(indexes.some((fields) => fields.owner === 1 && fields.createdAt === -1));
     assert.ok(
       indexes.some((fields) => fields.owner === 1 && fields.status === 1 && fields.createdAt === -1),

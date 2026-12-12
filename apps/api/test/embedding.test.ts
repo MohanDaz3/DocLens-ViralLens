@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { describe, it } from "node:test";
+import { GoogleGenAI } from "@google/genai";
 import express from "express";
 import { parseEnv } from "../src/config/env";
 import { errorHandler } from "../src/middleware/error-handler";
@@ -12,7 +13,7 @@ import type { EmbeddingChunkStore, EmbeddingDocuments } from "../src/modules/doc
 import { deleteDocument } from "../src/modules/documents/documents.service";
 import { createDocumentsRouter } from "../src/modules/documents/documents.routes";
 import type { ChunkingSummary, EmbeddingSummary, StoredDocument } from "../src/modules/documents/documents.types";
-import { EmbeddingError, type EmbeddingProvider } from "../src/services/embeddings/embedding-provider";
+import { classifyProviderError, EmbeddingError, type EmbeddingProvider } from "../src/services/embeddings/embedding-provider";
 import { embedQuery, embedTextBatch, withEmbeddingRetry } from "../src/services/embeddings/embedding.service";
 import { createGeminiEmbeddingProvider, readEmbeddings, type GeminiEmbeddingClient } from "../src/services/embeddings/gemini-embedding.provider";
 import type { EmbeddingChunkStatus, EmbeddingTask } from "../src/services/embeddings/embedding.types";
@@ -49,7 +50,7 @@ describe("Gemini embedding configuration", () => {
 
 describe("Gemini embedding provider", () => {
   it("requests document and query embeddings at 768 dimensions", async () => {
-    const seen: { model: string; task: string; dimensions: number; autoTruncate: boolean; attempts: number; timeout: number }[] = [];
+    const seen: { model: string; task: string; dimensions: number; hasAutoTruncate: boolean; attempts: number; timeout: number }[] = [];
     const provider = createGeminiEmbeddingProvider({
       apiKey: "test-key",
       model: "gemini-embedding-001",
@@ -61,7 +62,7 @@ describe("Gemini embedding provider", () => {
             model: params.model,
             task: params.config.taskType,
             dimensions: params.config.outputDimensionality,
-            autoTruncate: params.config.autoTruncate,
+            hasAutoTruncate: "autoTruncate" in params.config,
             attempts: params.config.httpOptions.retryOptions.attempts,
             timeout: params.config.httpOptions.timeout,
           });
@@ -75,11 +76,31 @@ describe("Gemini embedding provider", () => {
     assert.equal(seen[0]?.task, "RETRIEVAL_DOCUMENT");
     assert.equal(seen[1]?.task, "RETRIEVAL_QUERY");
     assert.equal(seen[0]?.dimensions, 768);
-    assert.equal(seen[0]?.autoTruncate, false);
+    assert.equal(seen[0]?.hasAutoTruncate, false);
     assert.equal(seen[0]?.attempts, 1);
     assert.equal(seen[0]?.timeout, 5000);
     assert.equal(documents[0]?.length, 768);
     assert.equal(query.length, 768);
+  });
+
+  it("the installed SDK rejects autoTruncate before calling Gemini", async () => {
+    const ai = new GoogleGenAI({
+      apiKey: "test-key",
+      httpOptions: { timeout: 1000, retryOptions: { attempts: 1 } },
+    });
+    await assert.rejects(
+      () => ai.models.embedContent({
+        model: "gemini-embedding-001",
+        contents: ["hello"],
+        config: {
+          taskType: "RETRIEVAL_DOCUMENT",
+          outputDimensionality: 768,
+          autoTruncate: false,
+          abortSignal: AbortSignal.timeout(1000),
+        },
+      }),
+      /only supported in .+ mode/,
+    );
   });
 
   it("fails when the API key is missing and does not call Gemini", async () => {
@@ -162,6 +183,49 @@ describe("Gemini embedding provider", () => {
     assert.equal(error.category, "rate_limit");
     assert.equal(error.retryAfterMs, 2000);
     assert.equal(error.message.includes(secret), false);
+    assert.equal(auth.diagnostics.message?.includes(secret) ?? false, false);
+    assert.equal(auth.diagnostics.status, 401);
+    assert.equal(String(error.diagnostics.message ?? "").includes(secret), false);
+    assert.equal(error.diagnostics.status, 429);
+  });
+
+  it("classifies a Developer API parameter rejection once and redacts secrets", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    const leaked = `https://example.test/embed?key=${secret}`;
+    const error = await withEmbeddingRetry(async () => {
+      calls += 1;
+      throw new Error(`autoTruncate parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode. ${leaked}`);
+    }, { maxRetries: 3, sleep: async (ms) => { sleeps.push(ms); } }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    assert.ok(error instanceof EmbeddingError);
+    assert.equal(error.category, "invalid");
+    assert.equal(error.splitsBatch, false);
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps, []);
+    assert.equal(error.message.includes(secret), false);
+    assert.equal(error.message.includes("autoTruncate"), false);
+    assert.equal(error.diagnostics.errorName, "Error");
+    assert.equal(error.diagnostics.status, null);
+    assert.match(error.diagnostics.message ?? "", /only supported in Gemini Enterprise Agent Platform mode/);
+    assert.equal(error.diagnostics.message?.includes(secret), false);
+    assert.match(error.diagnostics.message ?? "", /key=\[redacted\]/);
+
+    const apiError = classifyProviderError(Object.assign(new Error(JSON.stringify({
+      error: { code: 400, message: `request failed key=${secret}`, status: "INVALID_ARGUMENT" },
+    })), { name: "ApiError", status: 400 }));
+    assert.equal(apiError.category, "invalid");
+    assert.equal(apiError.splitsBatch, true);
+    assert.equal(apiError.diagnostics.status, 400);
+    assert.equal(apiError.diagnostics.providerCode, "INVALID_ARGUMENT");
+    assert.equal(apiError.diagnostics.errorName, "ApiError");
+    assert.equal(apiError.diagnostics.message?.includes(secret), false);
+    assert.equal(apiError.message.includes(secret), false);
+
+    const unavailable = classifyProviderError(Object.assign(new Error("unavailable"), { status: 503 }));
+    assert.equal(unavailable.category, "transient");
   });
 });
 
@@ -319,6 +383,47 @@ describe("embedding lifecycle", () => {
     assert.equal(library.rows.find((row) => row.text === "two")?.embeddingStatus, "pending");
     assert.equal(library.calls.filter((call) => call.texts[0] === "two").length, 2);
     assert.equal(JSON.stringify(result).includes("0.424242"), false);
+  });
+
+  it("stops a developer API rejection without retrying or exposing the provider error", async () => {
+    const library = memoryLibrary();
+    library.seed([
+      chunk("kept", { embeddingStatus: "ready", embedding: filled(4, 0.8) }),
+      chunk("one"),
+      chunk("two"),
+    ]);
+    const logs: { fields: Record<string, unknown>; message: string }[] = [];
+    library.provider.embed = async () => {
+      library.calls.push({ task: "RETRIEVAL_DOCUMENT", texts: ["called"] });
+      throw new Error(`autoTruncate parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode. key=${secret}`);
+    };
+    const result = await embedDocument(library.id, library.deps({
+      maxRetries: 3,
+      log: {
+        warn(fields, message) {
+          logs.push({ fields, message });
+        },
+      },
+    }));
+    assert.equal(library.calls.length, 1);
+    assert.equal(result.embedding.status, "failed");
+    assert.equal(result.embedding.embeddedChunks, 1);
+    assert.equal(result.embedding.failedChunks, 0);
+    assert.equal(result.embedding.pendingChunks, 2);
+    assert.equal(result.embedding.message, "The embedding request was rejected.");
+    assert.equal(library.rows[0]?.embedding?.[0], 0.8);
+    assert.equal(library.rows[1]?.embeddingStatus, "pending");
+    assert.equal(library.rows[2]?.embeddingStatus, "pending");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0]?.message, "Embedding batch stopped");
+    assert.equal(logs[0]?.fields.category, "invalid");
+    assert.equal(logs[0]?.fields.errorName, "Error");
+    assert.equal(logs[0]?.fields.status, null);
+    assert.match(String(logs[0]?.fields.providerMessage), /only supported in Gemini Enterprise Agent Platform mode/);
+    const published = JSON.stringify(result);
+    assert.equal(published.includes(secret), false);
+    assert.equal(published.includes("autoTruncate"), false);
+    assert.equal(published.includes("Enterprise Agent"), false);
   });
 
   it("does not retry an authentication failure or erase earlier vectors", async () => {
@@ -762,6 +867,9 @@ function memoryLibrary() {
     async list() { return { items: [], total: 0 }; },
     async findOwned(ownerId: string, documentId: string) {
       return record?.ownerId === ownerId && record.id === documentId ? record : null;
+    },
+    async findByName() {
+      return null;
     },
     async removeOwned(ownerId: string, documentId: string) {
       if (!record || record.ownerId !== ownerId || record.id !== documentId) return null;

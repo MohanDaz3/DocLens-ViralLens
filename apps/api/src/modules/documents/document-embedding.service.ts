@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { embedTextBatch, type EmbedRetryOptions } from "../../services/embeddings/embedding.service";
-import { EmbeddingError, type EmbeddingProvider } from "../../services/embeddings/embedding-provider";
+import { embedTextBatch, type BatchResult, type EmbedRetryOptions } from "../../services/embeddings/embedding.service";
+import { embeddingFailureFields, EmbeddingError, type EmbeddingProvider } from "../../services/embeddings/embedding-provider";
 import {
   EMBEDDING_VERSION,
   type EmbeddingCounts,
@@ -27,6 +27,7 @@ export type EmbeddingDeps = {
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
   now?: () => Date;
+  log?: { warn: (fields: Record<string, unknown>, message: string) => void };
 };
 
 export type EmbeddingResult = {
@@ -127,6 +128,7 @@ async function embedInBatches(
   const concurrency = Math.max(1, deps.concurrency);
   const batches = chunkArray(needs, batchSize);
   const retry: EmbedRetryOptions = { maxRetries: deps.maxRetries, sleep: deps.sleep, random: deps.random };
+  const warn = deps.log?.warn ?? ((fields, message) => logger.warn(fields, message));
   let stopCategory: EmbeddingErrorCategory | null = null;
 
   for (let index = 0; index < batches.length; index += concurrency) {
@@ -145,7 +147,9 @@ async function embedInBatches(
       await applyBatch(batch, result.items, attemptId, ownerId, documentId, deps);
       if (result.stop && result.category) {
         stopCategory = result.category;
-        logger.warn({ documentId, category: result.category }, "Embedding batch stopped");
+        warn({ documentId, ...embeddingFailureFields(result.category, result.diagnostics) }, "Embedding batch stopped");
+      } else if (hasProviderDetail(result)) {
+        warn({ documentId, ...embeddingFailureFields(result.category, result.diagnostics) }, "Embedding batch failed");
       }
     }
     const more = index + concurrency < batches.length;
@@ -251,7 +255,14 @@ function pauseMessage(stopped: EmbeddingErrorCategory | null): string {
   if (stopped === "auth" || stopped === "missing_key") return "Embeddings are not authorized.";
   if (stopped === "rate_limit") return "Embedding paused because the provider rate limit was reached.";
   if (stopped === "transient") return "The embedding service is temporarily unavailable.";
+  if (stopped === "invalid" || stopped === "malformed") return "The embedding request was rejected.";
   return "Embedding paused before every section was embedded.";
+}
+
+function hasProviderDetail(result: BatchResult): boolean {
+  if (!result.items.some((item) => item.action === "fail")) return false;
+  const fields = embeddingFailureFields(result.category, result.diagnostics);
+  return Boolean(fields.errorName || fields.status !== null || fields.providerCode || fields.providerMessage);
 }
 
 function present(document: Parameters<typeof toPublicDocument>[0], embedding: EmbeddingSummary): EmbeddingResult {

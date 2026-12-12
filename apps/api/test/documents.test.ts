@@ -125,6 +125,9 @@ function memoryDocuments(): DocumentStore {
     async findOwned(ownerId, documentId) {
       return items.find((item) => item.ownerId === ownerId && item.id === documentId) ?? null;
     },
+    async findByName(ownerId, originalName) {
+      return items.find((item) => item.ownerId === ownerId && item.originalName === originalName) ?? null;
+    },
     async removeOwned(ownerId, documentId) {
       const index = items.findIndex((item) => item.ownerId === ownerId && item.id === documentId);
       if (index < 0) return null;
@@ -383,8 +386,10 @@ describe("document routes", () => {
         headers: { Authorization: `Bearer ${tokenFor(0)}` },
         body: form(pdf("beta"), "Quarterly Report.pdf", "application/pdf"),
       });
-      assert.equal(again.status, 201);
-      assert.equal(storage.files.size, 2);
+      const againBody = (await again.json()) as { message: string };
+      assert.equal(again.status, 409);
+      assert.equal(againBody.message, "A document with this name is already in your library.");
+      assert.equal(storage.files.size, 1);
       for (const [key, record] of storage.files) {
         assert.match(key, /^[a-f0-9]{24}$/);
         assert.equal(record.contentType, "application/pdf");
@@ -398,7 +403,7 @@ describe("document routes", () => {
         data: { documents: { id: string }[]; total: number; page: number; limit: number };
       };
       assert.equal(list.status, 200);
-      assert.equal(listBody.data.total, 2);
+      assert.equal(listBody.data.total, 1);
       assert.equal(listBody.data.documents.length, 1);
       assert.equal(listBody.data.page, 1);
       assert.equal(listBody.data.limit, 1);
@@ -438,6 +443,25 @@ describe("document routes", () => {
       });
       assert.equal(after.status, 404);
     });
+  });
+
+  it("lets another account upload the same file name", async () => {
+    const storage = new MemoryStorage();
+    await withApp(storage, memoryDocuments(), 1024, async (base, tokenFor) => {
+      const first = await fetch(`${base}/api/documents`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokenFor(0)}` },
+        body: form(pdf("alpha"), "Shared Name.pdf", "application/pdf"),
+      });
+      assert.equal(first.status, 201);
+      const second = await fetch(`${base}/api/documents`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokenFor(1)}` },
+        body: form(pdf("beta"), "Shared Name.pdf", "application/pdf"),
+      });
+      assert.equal(second.status, 201);
+    });
+    assert.equal(storage.files.size, 2);
   });
 
   it("rejects an oversized PDF and does not keep the file", async () => {

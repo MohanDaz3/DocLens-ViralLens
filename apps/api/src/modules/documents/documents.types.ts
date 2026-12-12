@@ -14,6 +14,7 @@ export type PublicDocument = {
   processing: ProcessingSummary | null;
   chunking: ChunkingSummary | null;
   embedding: EmbeddingSummary | null;
+  overview?: DocumentOverview | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -73,6 +74,17 @@ export type ChunkingSummary = {
   targetTokens: number;
   overlapTokens: number;
   message: string | null;
+};
+
+export type OverviewStatus = "pending" | "processing" | "ready" | "failed";
+
+export type DocumentOverview = {
+  status: OverviewStatus;
+  summary: string | null;
+  keywords: string[];
+  version: string;
+  message: string | null;
+  errorCategory: string | null;
 };
 
 export type ExtractedPage = {

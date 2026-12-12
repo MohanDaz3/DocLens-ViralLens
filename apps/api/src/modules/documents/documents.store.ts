@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
 import { DocumentModel, type DocumentStatus, type StorageProvider } from "../../models/document.model";
-import type { ChunkingSummary, CreateDocumentInput, EmbeddingSummary, ProcessingSummary, StoredDocument } from "./documents.types";
+import type { ChunkingSummary, CreateDocumentInput, DocumentOverview, EmbeddingSummary, ProcessingSummary, StoredDocument } from "./documents.types";
 
 export interface DocumentStore {
   create(input: CreateDocumentInput): Promise<StoredDocument>;
   list(ownerId: string, page: number, limit: number): Promise<{ items: StoredDocument[]; total: number }>;
   findOwned(ownerId: string, documentId: string): Promise<StoredDocument | null>;
+  findByName(ownerId: string, originalName: string): Promise<StoredDocument | null>;
   removeOwned(ownerId: string, documentId: string): Promise<StoredDocument | null>;
 }
 
@@ -41,6 +42,11 @@ export const mongooseDocumentStore: DocumentStore = {
     return document ? toStoredDocument(document) : null;
   },
 
+  async findByName(ownerId, originalName) {
+    const document = await DocumentModel.findOne({ owner: ownerId, originalName });
+    return document ? toStoredDocument(document) : null;
+  },
+
   async removeOwned(ownerId, documentId) {
     if (!mongoose.isValidObjectId(documentId)) return null;
     const document = await DocumentModel.findOneAndDelete({ _id: documentId, owner: ownerId });
@@ -58,6 +64,7 @@ export function toStoredDocument(document: {
   processing?: unknown;
   chunking?: unknown;
   embedding?: unknown;
+  overview?: unknown;
   createdAt: Date;
   updatedAt: Date;
   owner: { toString(): string };
@@ -81,6 +88,7 @@ export function toStoredDocument(document: {
     processing: readProcessing(document),
     chunking: readChunking(document),
     embedding: readEmbedding(document),
+    overview: readOverview(document),
     createdAt: document.createdAt.toISOString(),
     updatedAt: document.updatedAt.toISOString(),
   };
@@ -163,6 +171,28 @@ function readEmbedding(document: {
     embeddingVersion: typeof source.embeddingVersion === "string" ? source.embeddingVersion : "",
     embeddedAt: readTimestamp(source.embeddedAt),
     message: typeof source.message === "string" ? source.message : null,
+  };
+}
+
+function readOverview(document: {
+  overview?: unknown;
+  get?(path: string): unknown;
+}): DocumentOverview | null {
+  const value = document.get ? document.get("overview") : document.overview;
+  if (!value || typeof value !== "object") return null;
+  const source =
+    "toObject" in value && typeof value.toObject === "function"
+      ? (value.toObject() as Record<string, unknown>)
+      : (value as Record<string, unknown>);
+  if (typeof source.status !== "string" || typeof source.version !== "string") return null;
+  const keywords = Array.isArray(source.keywords) ? source.keywords.filter((item): item is string => typeof item === "string") : [];
+  return {
+    status: source.status as DocumentOverview["status"],
+    summary: typeof source.summary === "string" ? source.summary : null,
+    keywords,
+    version: source.version,
+    message: typeof source.message === "string" ? source.message : null,
+    errorCategory: typeof source.errorCategory === "string" ? source.errorCategory : null,
   };
 }
 

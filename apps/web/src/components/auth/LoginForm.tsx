@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { PasswordField } from "@/components/auth/PasswordField";
 import { postJson, type PublicUser } from "@/lib/api";
 import { noteSignedIn } from "@/lib/auth-store";
 
@@ -93,24 +94,17 @@ export function LoginForm() {
         ) : null}
       </label>
 
-      <label className="flex flex-col gap-2 text-sm font-medium">
-        Password
-        <input
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          value={password}
-          aria-invalid={Boolean(fieldErrors.password)}
-          aria-describedby={fieldErrors.password ? "password-error" : undefined}
-          onChange={(event) => setPassword(event.target.value)}
-          className={fieldClass}
-        />
-        {fieldErrors.password ? (
-          <span id="password-error" className="text-sm font-normal text-red-800">
-            {fieldErrors.password}
-          </span>
-        ) : null}
-      </label>
+      <PasswordField
+        label="Password"
+        name="password"
+        autoComplete="current-password"
+        value={password}
+        onChange={setPassword}
+        className={fieldClass}
+        invalid={Boolean(fieldErrors.password)}
+        describedBy="password-error"
+        error={fieldErrors.password}
+      />
 
       {formError ? (
         <p className="text-sm text-red-800" role="alert">

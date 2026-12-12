@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { PasswordField } from "@/components/auth/PasswordField";
 import { postJson, type PublicUser } from "@/lib/api";
 import { noteSignedIn } from "@/lib/auth-store";
 
@@ -18,9 +19,12 @@ export function RegisterForm() {
   const [pending, setPending] = useState(false);
   const router = useRouter();
 
+  const mismatch = confirmPassword.length > 0 && password !== confirmPassword;
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    if (password !== confirmPassword) return;
     setPending(true);
 
     try {
@@ -82,30 +86,26 @@ export function RegisterForm() {
           className={fieldClass}
         />
       </label>
-      <label className="flex flex-col gap-2 text-sm font-medium">
-        Password
-        <input
-          type="password"
-          name="password"
-          autoComplete="new-password"
-          required
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          className={fieldClass}
-        />
-      </label>
-      <label className="flex flex-col gap-2 text-sm font-medium">
-        Confirm password
-        <input
-          type="password"
-          name="confirmPassword"
-          autoComplete="new-password"
-          required
-          value={confirmPassword}
-          onChange={(event) => setConfirmPassword(event.target.value)}
-          className={fieldClass}
-        />
-      </label>
+      <PasswordField
+        label="Password"
+        name="password"
+        autoComplete="new-password"
+        required
+        value={password}
+        onChange={setPassword}
+        className={fieldClass}
+      />
+      <PasswordField
+        label="Confirm password"
+        name="confirmPassword"
+        autoComplete="new-password"
+        required
+        value={confirmPassword}
+        onChange={setConfirmPassword}
+        className={fieldClass}
+        invalid={mismatch}
+        error={mismatch ? "Passwords do not match" : undefined}
+      />
       {error ? (
         <p className="text-sm text-red-800" role="alert">
           {error}

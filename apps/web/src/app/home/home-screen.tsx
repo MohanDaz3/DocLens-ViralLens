@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { DocumentLibrary } from "@/components/library/DocumentLibrary";
+import { DocumentWorkspace } from "@/components/library/DocumentWorkspace";
 import { unauthenticatedHomeRedirect } from "@/lib/auth-policy";
 import { getAuthState, getServerAuthState, signOut, subscribeAuth } from "@/lib/auth-store";
 
@@ -20,34 +20,24 @@ export function HomeScreen() {
   const user = auth.user;
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      <header className="border-b border-foreground/10">
-        <div className="mx-auto flex h-16 w-full max-w-5xl items-center justify-between px-6">
-          <p className="text-sm font-semibold tracking-tight">DocsLens</p>
-          <div className="flex items-center gap-4">
-            <p className="text-sm text-muted">{user.name}</p>
-            <button
-              type="button"
-              onClick={() => {
-                void signOut().then(() => router.replace("/login"));
-              }}
-              className="text-sm font-medium text-accent"
-            >
-              Sign out
-            </button>
-          </div>
+    <div className="flex h-screen flex-col overflow-hidden bg-background">
+      <header className="border-line flex h-14 shrink-0 items-center justify-between border-b px-5">
+        <p className="font-display text-lg tracking-tight">DocsLens</p>
+        <div className="flex items-center gap-4">
+          <p className="text-sm text-muted">{user.name}</p>
+          <button
+            type="button"
+            onClick={() => {
+              void signOut().then(() => router.replace("/login"));
+            }}
+            className="text-sm font-medium text-teal"
+          >
+            Sign out
+          </button>
         </div>
       </header>
-
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-16">
-        <p className="text-xs font-medium tracking-wide text-muted uppercase">Library</p>
-        <h1 className="font-display mt-4 max-w-2xl text-4xl tracking-tight text-balance sm:text-5xl">
-          Welcome back.
-        </h1>
-        <p className="mt-4 max-w-xl text-lg leading-8 text-muted">
-          {user.name}, your PDFs stay with this account.
-        </p>
-        <DocumentLibrary />
+      <main className="min-h-0 flex-1">
+        <DocumentWorkspace />
       </main>
     </div>
   );

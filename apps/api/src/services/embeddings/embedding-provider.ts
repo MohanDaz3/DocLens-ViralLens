@@ -9,15 +9,38 @@ const messages: Record<EmbeddingErrorCategory, string> = {
   malformed: "The embedding response was not a valid vector.",
 };
 
+export type ProviderErrorDiagnostics = {
+  errorName: string | null;
+  status: number | null;
+  providerCode: string | null;
+  message: string | null;
+};
+
+const EMPTY_DIAGNOSTICS: ProviderErrorDiagnostics = {
+  errorName: null,
+  status: null,
+  providerCode: null,
+  message: null,
+};
+
 export class EmbeddingError extends Error {
   readonly category: EmbeddingErrorCategory;
   readonly retryAfterMs?: number;
+  readonly diagnostics: ProviderErrorDiagnostics;
+  readonly splitsBatch: boolean;
 
-  constructor(category: EmbeddingErrorCategory, retryAfterMs?: number) {
+  constructor(
+    category: EmbeddingErrorCategory,
+    retryAfterMs?: number,
+    diagnostics: ProviderErrorDiagnostics = EMPTY_DIAGNOSTICS,
+    splitsBatch = true,
+  ) {
     super(messages[category]);
     this.name = "EmbeddingError";
     this.category = category;
     this.retryAfterMs = retryAfterMs;
+    this.diagnostics = diagnostics;
+    this.splitsBatch = splitsBatch;
   }
 }
 
@@ -44,11 +67,14 @@ export function assertEmbeddingVector(value: unknown, dimensions: number): numbe
 
 export function classifyProviderError(error: unknown): EmbeddingError {
   if (error instanceof EmbeddingError) return error;
-  const status = readStatus(error);
+  const diagnostics = readProviderErrorDiagnostics(error);
+  const status = diagnostics.status ?? undefined;
   const retryAfterMs = readRetryAfter(error);
-  if (status === 401 || status === 403) return new EmbeddingError("auth");
-  if (status === 429) return new EmbeddingError("rate_limit", retryAfterMs);
-  if (status === 400 || status === 404) return new EmbeddingError("invalid");
+  const classified = (category: EmbeddingErrorCategory, splitsBatch = true) =>
+    new EmbeddingError(category, retryAfterMs, diagnostics, splitsBatch);
+  if (status === 401 || status === 403) return classified("auth");
+  if (status === 429) return classified("rate_limit");
+  if (status === 400 || status === 404) return classified("invalid");
   if (
     status === 408 ||
     status === 500 ||
@@ -57,10 +83,56 @@ export function classifyProviderError(error: unknown): EmbeddingError {
     status === 504 ||
     status === 529
   ) {
-    return new EmbeddingError("transient", retryAfterMs);
+    return classified("transient");
   }
-  if (isTransientFailure(error)) return new EmbeddingError("transient", retryAfterMs);
-  return new EmbeddingError("transient");
+  if (isTransientFailure(error)) return classified("transient");
+  if (isClientRequestRejection(error)) return classified("invalid", false);
+  return classified("transient");
+}
+
+export function readProviderErrorDiagnostics(error: unknown): ProviderErrorDiagnostics {
+  if (error instanceof EmbeddingError) return error.diagnostics;
+  if (!error || typeof error !== "object") return EMPTY_DIAGNOSTICS;
+  const record = error as { name?: unknown; code?: unknown; message?: unknown; error?: unknown };
+  const errorName = typeof record.name === "string" && record.name.length <= 80 ? record.name : null;
+  const parsed = providerDetails(record.message, record.error, record.code);
+  return {
+    errorName,
+    status: readStatus(error) ?? null,
+    providerCode: parsed.code,
+    message: sanitizeProviderMessage(parsed.text),
+  };
+}
+
+export function embeddingFailureFields(
+  category: EmbeddingErrorCategory | null,
+  diagnostics: ProviderErrorDiagnostics | null,
+): {
+  category: EmbeddingErrorCategory | null;
+  errorName: string | null;
+  status: number | null;
+  providerCode: string | null;
+  providerMessage: string | null;
+} {
+  return {
+    category,
+    errorName: diagnostics?.errorName ?? null,
+    status: diagnostics?.status ?? null,
+    providerCode: diagnostics?.providerCode ?? null,
+    providerMessage: diagnostics?.message ?? null,
+  };
+}
+
+export function sanitizeProviderMessage(message: string | null): string | null {
+  if (!message) return null;
+  let text = message
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/((?:api[_-]?key|key|token|authorization)=)[^\s&]+/gi, "$1[redacted]")
+    .replace(/\bAIza[0-9A-Za-z\-_]{8,}\b/g, "[redacted]")
+    .replace(/\bAQ\.[0-9A-Za-z\-_]{8,}\b/g, "[redacted]");
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > 240) text = `${text.slice(0, 237)}...`;
+  return text.length > 0 ? text : null;
 }
 
 function readStatus(error: unknown): number | undefined {
@@ -92,4 +164,54 @@ function isTransientFailure(error: unknown): boolean {
   if (name === "TimeoutError" || name === "AbortError" || name === "APIConnectionError") return true;
   const code = "code" in error && typeof error.code === "string" ? error.code : "";
   return code === "ECONNRESET" || code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ENOTFOUND";
+}
+
+function isClientRequestRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("message" in error)) return false;
+  if (readStatus(error) !== undefined) return false;
+  return typeof error.message === "string" && /only supported in .+ mode/i.test(error.message);
+}
+
+function providerDetails(
+  message: unknown,
+  nested: unknown,
+  code: unknown,
+): { code: string | null; text: string | null } {
+  const parsed = typeof message === "string" ? parseErrorBody(message) : null;
+  const fromNested = nested && typeof nested === "object" ? bodyFields(nested) : null;
+  const directCode = shortCode(code);
+  return {
+    code: fromNested?.code ?? parsed?.code ?? directCode,
+    text: fromNested?.text ?? parsed?.text ?? (typeof message === "string" ? message : null),
+  };
+}
+
+function parseErrorBody(message: string): { code: string | null; text: string | null } | null {
+  const trimmed = message.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const body = "error" in parsed && parsed.error && typeof parsed.error === "object" ? parsed.error : parsed;
+    return bodyFields(body);
+  } catch {
+    return null;
+  }
+}
+
+function bodyFields(value: object): { code: string | null; text: string | null } {
+  const record = value as { message?: unknown; status?: unknown; code?: unknown };
+  const statusText = typeof record.status === "string" ? shortCode(record.status) : null;
+  return {
+    code: statusText ?? shortCode(record.code),
+    text: typeof record.message === "string" ? record.message : null,
+  };
+}
+
+function shortCode(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) return null;
+  return trimmed;
 }

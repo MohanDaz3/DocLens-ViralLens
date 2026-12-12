@@ -61,6 +61,39 @@ export type TextChunkList = {
   total: number;
 };
 
+export type OverviewStatus = "pending" | "processing" | "ready" | "failed";
+
+export type DocumentOverview = {
+  status: OverviewStatus;
+  summary: string | null;
+  keywords: string[];
+  version: string;
+  message: string | null;
+  errorCategory: string | null;
+};
+
+export type ProcessingJobView = {
+  id: string;
+  documentId: string;
+  stage: string;
+  status: string;
+  attempt: number;
+  maxAttempts: number;
+  stagesCompleted: string[];
+  failureCategory: string | null;
+  message: string | null;
+  nextRunAt: string;
+  updatedAt: string;
+  recoveryCount: number;
+};
+
+export type PrepareResult = {
+  document: LibraryDocument;
+  action: string;
+  continue: boolean;
+  chatReady: boolean;
+};
+
 export type LibraryDocument = {
   id: string;
   originalName: string;
@@ -71,6 +104,7 @@ export type LibraryDocument = {
   processing: ProcessingSummary | null;
   chunking: ChunkingSummary | null;
   embedding: EmbeddingSummary | null;
+  overview?: DocumentOverview | null;
   createdAt: string;
   updatedAt: string;
 };

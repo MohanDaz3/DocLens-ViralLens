@@ -1,6 +1,13 @@
 import mongoose from "mongoose";
+import {
+  classifyDatabaseConnectionError,
+  DatabaseConnectionError,
+  redactConnectionDetails,
+} from "./database-error";
 import { env } from "./env";
 import { logger } from "../utils/logger";
+
+export { DatabaseConnectionError, classifyDatabaseConnectionError, redactConnectionDetails };
 
 const CONNECTED = 1;
 
@@ -53,11 +60,6 @@ export function getDatabaseStatus(
   return databaseStatusFromReadyState(client.connection.readyState);
 }
 
-export function redactConnectionDetails(message: string, uri: string): string {
-  const withoutExactUri = uri.length > 0 ? message.split(uri).join("[redacted]") : message;
-  return withoutExactUri.replace(/mongodb(?:\+srv)?:\/\/\S+/gi, "[redacted]");
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unknown database error";
 }
@@ -87,9 +89,17 @@ export async function connectToDatabase(
         "MongoDB connected",
       );
     } catch (error: unknown) {
-      const reason = redactConnectionDetails(errorMessage(error), uri);
-      log.error({ reason }, "MongoDB connection failed");
-      throw new Error(`Failed to connect to MongoDB: ${reason}`);
+      const failure = classifyDatabaseConnectionError(error, uri);
+      log.error(
+        {
+          reason: redactConnectionDetails(errorMessage(error), uri),
+          category: failure.category,
+          errorName: failure.name ?? "",
+          errorCode: failure.code ?? "",
+        },
+        "MongoDB connection failed",
+      );
+      throw new DatabaseConnectionError(failure);
     } finally {
       connectionPromise = null;
     }

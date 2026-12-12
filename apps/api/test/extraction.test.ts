@@ -107,6 +107,9 @@ function memoryLibrary() {
     async findOwned(ownerId, documentId) {
       return items.find((item) => item.ownerId === ownerId && item.id === documentId) ?? null;
     },
+    async findByName(ownerId, originalName) {
+      return items.find((item) => item.ownerId === ownerId && item.originalName === originalName) ?? null;
+    },
     async removeOwned(ownerId, documentId) {
       const index = items.findIndex((item) => item.ownerId === ownerId && item.id === documentId);
       if (index < 0) return null;

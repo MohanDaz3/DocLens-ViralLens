@@ -39,6 +39,29 @@ body {
   font-family: var(--font-sans), sans-serif;
 }
 
+button,
+a,
+summary,
+select,
+[role="button"],
+[role="tab"],
+[role="link"],
+input[type="button"],
+input[type="submit"],
+input[type="reset"],
+input[type="checkbox"],
+input[type="radio"],
+input[type="file"] {
+  cursor: pointer;
+}
+
+button:disabled,
+select:disabled,
+input:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
 @keyframes rise {
   from {
     opacity: 0;

@@ -27,9 +27,12 @@ export function errorHandler(
     message,
   );
 
+  const providerStatus = error instanceof HttpError ? error.providerStatus : null;
+  const providerCode = error instanceof HttpError ? error.providerCode : null;
   res.status(statusCode).json({
     success: false,
     message,
     errors: error instanceof HttpError ? error.errors : [],
+    ...(providerStatus !== null || providerCode !== null ? { providerStatus, providerCode } : {}),
   });
 }

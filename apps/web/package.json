@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test src/lib/auth-policy.test.ts"
+    "test": "tsx --test src/lib/auth-policy.test.ts src/lib/search.test.ts src/lib/qa.test.ts src/lib/conversation.test.ts src/lib/workspace.test.ts"
   },
   "dependencies": {
     "next": "16.5.1",

@@ -35,4 +35,5 @@ Thumbs.db
 # Uploads and local storage
 uploads/
 apps/api/uploads/
+apps/api/tmp/
 storage/documents/

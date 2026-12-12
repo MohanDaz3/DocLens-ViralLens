@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { createGoogleGenAI } from "../gemini/gemini-client";
 import { assertEmbeddingVector, classifyProviderError, EmbeddingError, type EmbeddingProvider } from "./embedding-provider";
 import type { EmbeddingTask } from "./embedding.types";
 
@@ -15,7 +15,6 @@ export type GeminiEmbeddingRequest = {
   config: {
     taskType: EmbeddingTask;
     outputDimensionality: number;
-    autoTruncate: false;
     abortSignal: AbortSignal;
     httpOptions: {
       timeout: number;
@@ -57,9 +56,9 @@ export function createGeminiEmbeddingProvider(options: GeminiEmbeddingOptions): 
           model: options.model,
           contents: texts,
           config: {
+            // autoTruncate is rejected by the Gemini Developer API. Chunks are already size-bounded.
             taskType: task,
             outputDimensionality: options.dimensions,
-            autoTruncate: false,
             abortSignal: AbortSignal.timeout(options.timeoutMs),
             httpOptions: {
               timeout: options.timeoutMs,
@@ -87,13 +86,7 @@ export function readEmbeddings(response: GeminiEmbeddingResponse, expected: numb
 }
 
 function createGeminiClient(apiKey: string, timeoutMs: number): GeminiEmbeddingClient {
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      timeout: timeoutMs,
-      retryOptions: { attempts: 1 },
-    },
-  });
+  const ai = createGoogleGenAI(apiKey, timeoutMs);
   return {
     embedContent: (params) => ai.models.embedContent(params),
   };

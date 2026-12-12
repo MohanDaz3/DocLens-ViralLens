@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { apiRequest, postJson } from "@/lib/api";
 import {
   documentStatusLabel,
@@ -11,6 +11,32 @@ import {
   type TextChunk,
   type TextChunkList,
 } from "@/lib/documents";
+import {
+  completeSearch,
+  failSearch,
+  embeddingsAvailable,
+  searchView,
+  startSearch,
+  updateDraft,
+  type SearchPayload,
+  type SearchSession,
+} from "@/lib/search";
+import {
+  beginConversationSend,
+  cancelConversationDelete,
+  completeConversationSend,
+  conversationMessageBody,
+  failConversationSend,
+  idleConversation,
+  openConversation,
+  recordFailedSend,
+  requestConversationDelete,
+  showConversations,
+  updateConversationDraft,
+  type ConversationMessage,
+  type ConversationSession,
+  type ConversationSummary,
+} from "@/lib/conversation";
 
 export function DocumentDetail({
   documentId,
@@ -29,6 +55,8 @@ export function DocumentDetail({
   const [generating, setGenerating] = useState(false);
   const [embeddingError, setEmbeddingError] = useState<string | null>(null);
   const [embeddingProgress, setEmbeddingProgress] = useState<{ documentId: string; embedding: EmbeddingSummary } | null>(null);
+  const [searchSession, setSearchSession] = useState<SearchSession | null>(null);
+  const [conversationSession, setConversationSession] = useState<ConversationSession | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -164,9 +192,21 @@ export function DocumentDetail({
             error={embeddingError}
             onGenerate={() => void generateEmbeddings()}
           />
+          <SemanticSearch
+            documentId={documentId}
+            embedding={embeddingProgress?.documentId === documentId ? embeddingProgress.embedding : document.embedding}
+            session={searchSession}
+            onSession={setSearchSession}
+          />
+          <ConversationPanel
+            documentId={documentId}
+            embedding={embeddingProgress?.documentId === documentId ? embeddingProgress.embedding : document.embedding}
+            session={conversationSession}
+            onSession={setConversationSession}
+          />
           <div className="mt-8 grid gap-4">
             {detail?.pages.map((pageItem) => (
-              <article key={pageItem.pageNumber} className="border-line bg-paper rounded-2xl border px-5 py-4">
+              <article id={`document-page-${pageItem.pageNumber}`} key={pageItem.pageNumber} className="border-line bg-paper rounded-2xl border px-5 py-4">
                 <h3 className="text-sm font-semibold">Page {pageItem.pageNumber}</h3>
                 {pageItem.hasExtractableText ? (
                   <p className="mt-3 text-sm leading-7 whitespace-pre-wrap">{pageItem.text}</p>
@@ -274,6 +314,256 @@ function Embeddings({
         <p className="mt-4 text-sm text-ink" role="alert">
           {error}
         </p>
+      ) : null}
+    </div>
+  );
+}
+
+const searchFieldClass =
+  "h-11 w-full rounded-xl border border-line bg-paper px-3 text-sm text-ink outline-none transition-colors placeholder:text-[#a89888] focus:border-teal focus-visible:ring-2 focus-visible:ring-teal/30";
+
+function SemanticSearch({
+  documentId,
+  embedding,
+  session,
+  onSession,
+}: {
+  documentId: string;
+  embedding: EmbeddingSummary | null;
+  session: SearchSession | null;
+  onSession: (session: SearchSession) => void;
+}) {
+  const view = searchView(session, documentId, embedding);
+  if (!view.visible) return null;
+
+  async function submitSearch() {
+    const started = startSearch(session, documentId);
+    onSession(started.session);
+    if (!started.ok) return;
+    const result = await postJson<SearchPayload>(`/api/documents/${documentId}/search`, { query: started.query });
+    if (!result.success) {
+      onSession(failSearch(started.session, documentId, result.message));
+      return;
+    }
+    onSession(completeSearch(started.session, documentId, result.data));
+  }
+
+  return (
+    <div className="mt-10">
+      <h3 className="font-display text-2xl tracking-tight">Semantic search</h3>
+      <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">
+        Finds matching sections in this document. It does not write an answer.
+      </p>
+      {view.partialNote ? <p className="mt-4 max-w-2xl text-sm leading-6 text-ink">{view.partialNote}</p> : null}
+      <form
+        className="mt-4 max-w-2xl"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitSearch();
+        }}
+      >
+        <label className="flex flex-col gap-2 text-sm font-medium" htmlFor={`search-${documentId}`}>
+          Question
+          <input
+            id={`search-${documentId}`}
+            value={view.draft}
+            maxLength={2000}
+            placeholder="Ask about this document"
+            onChange={(event) => onSession(updateDraft(session, documentId, event.target.value))}
+            className={searchFieldClass}
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={view.buttonDisabled}
+          className="mt-4 inline-flex h-11 items-center justify-center rounded-full bg-teal px-5 text-sm font-medium text-paper disabled:opacity-60"
+        >
+          Search
+        </button>
+      </form>
+      {view.searching ? (
+        <p className="mt-4 text-sm text-muted" role="status">
+          Searching…
+        </p>
+      ) : null}
+      {view.error ? (
+        <p className="mt-4 text-sm text-ink" role="alert">
+          {view.error}
+        </p>
+      ) : null}
+      {view.empty ? (
+        <p className="mt-4 text-sm text-muted" role="status">
+          No matching sections.
+        </p>
+      ) : null}
+      {view.lines.length > 0 ? (
+        <div className="mt-6 grid gap-4">
+          {view.lines.map((line) => (
+            <article key={line.key} className="border-line bg-paper rounded-2xl border px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold">{line.page}</h4>
+                <p className="text-sm text-muted">{line.score}</p>
+              </div>
+              <p className="mt-3 text-sm leading-7 whitespace-pre-wrap">{line.text}</p>
+            </article>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ConversationPanel({
+  documentId,
+  embedding,
+  session,
+  onSession,
+}: {
+  documentId: string;
+  embedding: EmbeddingSummary | null;
+  session: ConversationSession | null;
+  onSession: Dispatch<SetStateAction<ConversationSession | null>>;
+}) {
+  const current = session?.documentId === documentId ? session : idleConversation(documentId);
+  const ready = embeddingsAvailable(embedding);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    onSession((previous) => {
+      const base = previous && previous.documentId === documentId ? previous : idleConversation(documentId);
+      return { ...base, loading: true, error: null };
+    });
+    void apiRequest<{ items: ConversationSummary[]; total: number }>(`/api/documents/${documentId}/conversations?page=1&limit=20`).then((result) => {
+      if (cancelled) return;
+      if (!result.success) {
+        onSession({ ...idleConversation(documentId), error: result.message });
+        return;
+      }
+      onSession((previous) => showConversations(
+        previous && previous.documentId === documentId ? previous : null,
+        documentId,
+        result.data.items,
+      ));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId, onSession, ready]);
+
+  if (!ready) return null;
+
+  async function startConversation() {
+    const result = await postJson<ConversationSummary>(`/api/documents/${documentId}/conversations`, {});
+    if (!result.success) {
+      onSession({ ...current, error: result.message });
+      return;
+    }
+    onSession(openConversation({ ...current, conversations: [result.data, ...current.conversations] }, documentId, result.data.id, []));
+  }
+
+  async function selectConversation(id: string) {
+    const result = await apiRequest<{ conversation: ConversationSummary; messages: ConversationMessage[]; total: number }>(`/api/conversations/${id}?page=1&limit=20`);
+    if (!result.success) {
+      onSession({ ...current, error: result.message });
+      return;
+    }
+    onSession(openConversation(current, documentId, id, result.data.messages));
+  }
+
+  async function submitQuestion() {
+    const started = beginConversationSend(current, documentId, crypto.randomUUID());
+    onSession(started.session);
+    if (!started.ok || !started.session.activeId) return;
+    const result = await postJson<{ user: ConversationMessage; assistant: ConversationMessage; conversation: ConversationSummary }>(
+      `/api/conversations/${started.session.activeId}/messages`,
+      { question: started.question, requestId: started.requestId },
+    );
+    if (!result.success) {
+      onSession(recordFailedSend(failConversationSend(started.session, documentId, result.message), documentId));
+      return;
+    }
+    const messages = [...current.messages.filter((message) => message.requestId !== started.requestId), result.data.user, result.data.assistant];
+    const conversations = [result.data.conversation, ...current.conversations.filter((item) => item.id !== result.data.conversation.id)];
+    onSession(completeConversationSend(started.session, documentId, messages, conversations));
+  }
+
+  async function removeConversation() {
+    if (!current.activeId) return;
+    const result = await apiRequest<null>(`/api/conversations/${current.activeId}`, { method: "DELETE" });
+    if (!result.success) {
+      onSession({ ...current, error: result.message, confirmDelete: false });
+      return;
+    }
+    const conversations = current.conversations.filter((item) => item.id !== current.activeId);
+    onSession({ ...idleConversation(documentId), conversations });
+  }
+
+  return (
+    <div className="mt-10">
+      <h3 className="font-display text-2xl tracking-tight">Conversation</h3>
+      <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">
+        Questions are saved with this document. Each answer is checked against the document sections retrieved for that question.
+      </p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" onClick={() => void startConversation()} className="inline-flex h-10 items-center rounded-full bg-teal px-4 text-sm font-medium text-paper">
+          New conversation
+        </button>
+        {current.conversations.map((item) => (
+          <button key={item.id} type="button" onClick={() => void selectConversation(item.id)} className="border-line inline-flex h-10 items-center rounded-full border px-4 text-sm">
+            {item.title}
+          </button>
+        ))}
+      </div>
+      {current.loading ? (
+        <p className="mt-4 text-sm text-muted" role="status">Loading conversations…</p>
+      ) : null}
+      {current.conversations.length === 0 && !current.activeId && !current.loading ? (
+        <p className="mt-4 text-sm text-muted">No conversations yet.</p>
+      ) : null}
+      {current.messages.map((message) => {
+        const body = conversationMessageBody(message);
+        return (
+          <article key={message.id} className="border-line bg-paper mt-4 max-w-2xl rounded-2xl border px-5 py-4">
+            <h4 className="text-sm font-semibold">{message.role === "user" ? "You" : "DocsLens"}</h4>
+            <p className="mt-3 text-sm leading-7 whitespace-pre-wrap" role={body.alert ? "alert" : undefined}>{body.text}</p>
+            {body.showCitations ? message.citations.map((citation) => (
+              <a key={citation.chunkId} href={`#document-page-${citation.pageNumber}`} className="mt-3 block text-sm text-teal">
+                Page {citation.pageNumber}: {citation.excerpt}
+              </a>
+            )) : null}
+          </article>
+        );
+      })}
+      {current.activeId ? (
+        <form className="mt-4 max-w-2xl" onSubmit={(event) => { event.preventDefault(); void submitQuestion(); }}>
+          <label className="flex flex-col gap-2 text-sm font-medium" htmlFor={`conversation-${documentId}`}>
+            Question
+            <input
+              id={`conversation-${documentId}`}
+              value={current.draft}
+              maxLength={2000}
+              placeholder="Ask a follow-up about this document"
+              onChange={(event) => onSession(updateConversationDraft(current, documentId, event.target.value))}
+              className={searchFieldClass}
+            />
+          </label>
+          <button type="submit" disabled={current.sending} className="mt-4 inline-flex h-11 items-center justify-center rounded-full bg-teal px-5 text-sm font-medium text-paper disabled:opacity-60">
+            {current.sending ? "Thinking…" : "Ask"}
+          </button>
+        </form>
+      ) : null}
+      {current.error ? <p className="mt-4 text-sm text-ink" role="alert">{current.error}</p> : null}
+      {current.activeId && !current.confirmDelete ? (
+        <button type="button" onClick={() => onSession(requestConversationDelete(current, documentId))} className="mt-4 text-sm text-ink underline">
+          Delete conversation
+        </button>
+      ) : null}
+      {current.confirmDelete ? (
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={() => void removeConversation()} className="text-sm font-medium text-ink underline">Confirm delete</button>
+          <button type="button" onClick={() => onSession(cancelConversationDelete(current, documentId))} className="text-sm text-muted">Cancel</button>
+        </div>
       ) : null}
     </div>
   );

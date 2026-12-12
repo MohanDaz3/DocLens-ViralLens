@@ -6,8 +6,16 @@ import { readUploadedFile } from "./documents.upload";
 import type { ChunkRepository } from "./chunking.types";
 import { chunkDocument, chunkingMessage, type ChunkingDeps } from "./document-chunking.service";
 import { embedDocument, getEmbeddingStatus, type EmbeddingDeps } from "./document-embedding.service";
+import { searchDocumentChunks, type RetrievalDeps } from "../retrieval/retrieval.service";
+import { parseSearchBody } from "../retrieval/retrieval.validation";
 import type { PageRepository } from "./extraction.types";
 import { extractDocument, processingMessage, type ExtractionDeps } from "./pdf-extraction.service";
+import { env } from "../../config/env";
+import { logger } from "../../utils/logger";
+import { prepareOwnedDocument, workspaceStage, type PipelineDeps } from "./document-pipeline";
+import { enqueueDocumentJob, publicJobView, findDocumentJob, listOwnerJobs, retryDocumentJob, retryOverviewJob, cancelDocumentJob, cancelJobsForDeletedDocument } from "../processing/processing-job.store";
+import { claimDocumentOverview, saveDocumentOverview } from "./overview.persistence";
+import type { GenerationProvider } from "../../services/generation/generation-provider";
 import { parseDocumentId, parseListQuery } from "./documents.validation";
 
 function routeParam(req: Request, name: string): string {
@@ -32,11 +40,19 @@ export function createUploadHandler(deps: DocumentDeps) {
         throw new HttpError(400, "Choose a PDF to upload.");
       }
       try {
-        const document = await uploadDocument(ownerId(req), file, deps);
+        const userId = ownerId(req);
+        const document = await uploadDocument(userId, file, deps);
+        let job = null;
+        try {
+          const created = await enqueueDocumentJob(userId, document.id, env.PROCESSING_JOB_MAX_ATTEMPTS);
+          job = created ? publicJobView(created) : null;
+        } catch (error: unknown) {
+          logger.error({ documentId: document.id, reason: error instanceof Error ? error.name : "Error" }, "Processing job was not created");
+        }
         res.status(201).json({
           success: true,
           message: "Document uploaded",
-          data: { document },
+          data: { document, job },
         });
       } catch (error: unknown) {
         file.stream.destroy();
@@ -89,7 +105,13 @@ export function createDeleteHandler(
   return async function remove(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const id = parseDocumentId(routeParam(req, "id"));
-      const document = await deleteDocument(ownerId(req), id, deps);
+      const userId = ownerId(req);
+      const document = await deleteDocument(userId, id, deps);
+      try {
+        await cancelJobsForDeletedDocument(userId, id);
+      } catch (error: unknown) {
+        logger.error({ documentId: id, reason: error instanceof Error ? error.name : "Error" }, "Processing job was not cancelled");
+      }
       res.status(200).json({
         success: true,
         message: "Document deleted",
@@ -146,6 +168,102 @@ export function createPagesHandler(store: Pick<DocumentDeps, "store">["store"], 
   };
 }
 
+export function createProcessingJobsHandler() {
+  return async function listJobs(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const jobs = await listOwnerJobs(ownerId(req));
+      res.status(200).json({ success: true, message: "Processing jobs", data: { jobs: jobs.map(publicJobView) } });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
+export function createProcessingJobHandler(store: Pick<DocumentDeps, "store">["store"]) {
+  return async function jobStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = parseDocumentId(routeParam(req, "id"));
+      const userId = ownerId(req);
+      const owned = await store.findOwned(userId, id);
+      if (!owned) throw new HttpError(404, "Document not found.");
+      const job = await findDocumentJob(userId, id);
+      res.status(200).json({ success: true, message: "Processing status", data: { job: job ? publicJobView(job) : null } });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
+export function createRetryProcessingHandler(store: Pick<DocumentDeps, "store">["store"]) {
+  return async function retry(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = parseDocumentId(routeParam(req, "id"));
+      const userId = ownerId(req);
+      const owned = await store.findOwned(userId, id);
+      if (!owned) throw new HttpError(404, "Document not found.");
+      const now = new Date();
+      const job = await retryDocumentJob(userId, id, now) ?? await retryOverviewJob(userId, id, env.PROCESSING_JOB_MAX_ATTEMPTS, now);
+      if (!job) throw new HttpError(409, "This document cannot be retried.");
+      res.status(200).json({ success: true, message: "Processing queued", data: { job: publicJobView(job) } });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
+export function createCancelProcessingHandler(store: Pick<DocumentDeps, "store">["store"]) {
+  return async function cancel(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = parseDocumentId(routeParam(req, "id"));
+      const userId = ownerId(req);
+      const owned = await store.findOwned(userId, id);
+      if (!owned) throw new HttpError(404, "Document not found.");
+      const job = await cancelDocumentJob(userId, id, new Date());
+      if (!job) throw new HttpError(409, "This processing job cannot be cancelled.");
+      res.status(200).json({ success: true, message: "Processing cancelled", data: { job: publicJobView(job) } });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
+export function createPrepareHandler(
+  store: Pick<DocumentDeps, "store">["store"],
+  stages: {
+    extraction: ExtractionDeps;
+    chunking: ChunkingDeps;
+    embedding: EmbeddingDeps;
+    pages: PageRepository;
+    generator: GenerationProvider;
+  },
+) {
+  return async function prepare(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = parseDocumentId(routeParam(req, "id"));
+      const userId = ownerId(req);
+      const retry = req.body?.retry === true;
+      const deps: PipelineDeps = {
+        load: async (documentId) => store.findOwned(userId, documentId),
+        extract: (documentId) => extractDocument(documentId, stages.extraction),
+        chunk: (documentId) => chunkDocument(documentId, stages.chunking),
+        embed: (documentId) => embedDocument(documentId, stages.embedding),
+        pages: async (documentId) => (await stages.pages.listOwned(userId, documentId, 1, 12)).items,
+        claimOverview: (documentId) => claimDocumentOverview(userId, documentId),
+        saveOverview: (documentId, overview) => saveDocumentOverview(userId, documentId, overview),
+        generator: stages.generator,
+      };
+      const result = await prepareOwnedDocument(userId, id, store.findOwned, deps, retry);
+      res.status(200).json({
+        success: true,
+        message: workspaceStage(result.document),
+        data: result,
+      });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
 export function createEmbedHandler(store: Pick<DocumentDeps, "store">["store"], embedding: EmbeddingDeps) {
   return async function embed(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -174,6 +292,34 @@ export function createEmbeddingStatusHandler(store: Pick<DocumentDeps, "store">[
       res.status(200).json({
         success: true,
         message: "Embedding status",
+        data: result,
+      });
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+}
+
+export function createSearchHandler(retrieval: RetrievalDeps) {
+  return async function search(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = parseDocumentId(routeParam(req, "id"));
+      const body = parseSearchBody(req.body, {
+        defaultLimit: retrieval.defaultLimit,
+        maxLimit: retrieval.maxLimit,
+      });
+      const result = await searchDocumentChunks(
+        {
+          ownerId: ownerId(req),
+          documentId: id,
+          query: body.query,
+          limit: body.limit,
+        },
+        retrieval,
+      );
+      res.status(200).json({
+        success: true,
+        message: result.count === 0 ? "No matching sections" : "Matching sections",
         data: result,
       });
     } catch (error: unknown) {

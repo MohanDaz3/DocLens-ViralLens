@@ -1,8 +1,8 @@
 # DocsLens
 
-DocsLens is an AI-powered document intelligence platform. Upload a PDF, read the extracted pages, prepare sections, and generate embeddings for a later question-answering step.
+DocsLens is an AI-powered document intelligence platform. Upload a PDF, read the extracted pages, prepare sections, generate embeddings, search those sections, and ask a question that is answered from them.
 
-Authentication, PDF upload, GridFS storage, text extraction, section chunking, and Gemini embeddings are implemented. Vector retrieval and question answering are not.
+Authentication, PDF upload, GridFS storage, text extraction, section chunking, Gemini embeddings, semantic retrieval, and grounded question answering are implemented. Retrieval finds matching sections. Question answering writes a short answer from those sections and cites the PDF pages. Chat history is not implemented.
 
 ## Technology stack
 
@@ -112,6 +112,31 @@ Copy the root `.env.example` to `.env`. Copy `apps/api/.env.example` to `apps/ap
 | `EMBEDDING_BATCH_DELAY_MS` | Yes | Pause between batches. Defaults to `1000`. |
 | `EMBEDDING_TIMEOUT_MS` | Yes | Request timeout. Defaults to `20000`. |
 | `EMBEDDING_MAX_RETRIES` | Yes | Extra attempts after the first try for rate limits and temporary failures. Defaults to `3`. |
+| `VECTOR_SEARCH_INDEX` | Yes | Atlas Vector Search index name. Defaults to `documentChunks_vector`. |
+| `VECTOR_SEARCH_NUM_CANDIDATES` | Yes | Candidates considered for each search. Defaults to `150`. Maximum `1000`. Must be at least `VECTOR_SEARCH_MAX_LIMIT`. |
+| `VECTOR_SEARCH_DEFAULT_LIMIT` | Yes | Sections returned when the request omits `limit`. Defaults to `5`. |
+| `VECTOR_SEARCH_MAX_LIMIT` | Yes | Largest `limit` a request may ask for. Defaults to `10`. Maximum `20`. |
+| `VECTOR_SEARCH_TIMEOUT_MS` | Yes | Aggregation time limit. Defaults to `10000`. |
+| `KEYWORD_SEARCH_INDEX` | Yes | Atlas Search index name. Defaults to `documentChunks_text`. |
+| `HYBRID_SEARCH_ENABLED` | Yes | Combine semantic and keyword retrieval for questions. Defaults to `true`. |
+| `HYBRID_SEMANTIC_CANDIDATES` | Yes | Vector hits considered before fusion. Defaults to `20`. |
+| `HYBRID_KEYWORD_CANDIDATES` | Yes | Keyword hits considered before fusion. Defaults to `20`. |
+| `HYBRID_RRF_K` | Yes | Reciprocal rank fusion constant. Defaults to `60`. |
+| `GEMINI_GENERATION_MODEL` | Yes | Answer model. Defaults to `gemini-3.5-flash`. Independent of the embedding model. |
+| `GEMINI_GENERATION_TEMPERATURE` | Yes | Sampling temperature for answers. Defaults to `0.2`. |
+| `GEMINI_MAX_OUTPUT_TOKENS` | Yes | Maximum answer tokens. Defaults to `1024`. |
+| `GEMINI_GENERATION_TIMEOUT_MS` | Yes | Answer request deadline. Defaults to `30000`. The same value is the abort signal and the SDK HTTP timeout. |
+| `GEMINI_THINKING_BUDGET` | Yes | Thinking token budget. Defaults to `0`, which turns thinking off. |
+| `GEMINI_INCLUDE_THOUGHTS` | Yes | Whether thought text is returned. Defaults to `false`. |
+| `GEMINI_GENERATION_MAX_ATTEMPTS` | Yes | Generation attempts, including the first. Defaults to `2`. Only 429 and 503 can use the extra attempt, and only inside the deadline. |
+| `CONVERSATION_HISTORY_TURNS` | Yes | Completed messages included as conversation context. Defaults to `6`. Range `1`–`12`. |
+| `CONVERSATION_STALE_MS` | Yes | Age after which a pending answer is stored as failed with category `interrupted`. Defaults to `45000`. |
+| `RAG_NUM_CANDIDATES` | Yes | Vector candidates considered before the answer. Defaults to `150`. |
+| `RAG_MAX_CHUNKS` | Yes | Maximum sections sent to the answer model. Defaults to `4`. |
+| `RAG_MIN_SCORE` | Yes | Minimum cosine similarity. Defaults to `0.5`. |
+| `RAG_MAX_CONTEXT_CHARS` | Yes | Character budget for retrieved sections. Defaults to `12000`. |
+| `RAG_MAX_QUESTION_CHARS` | Yes | Maximum question length. Defaults to `2000`. |
+| `RAG_EXCERPT_CHARS` | Yes | Citation excerpt length. Defaults to `280`. |
 | `DOCUMENT_STORAGE_PROVIDER` | Yes | Must be `gridfs`. PDFs are stored in MongoDB GridFS. |
 | `MAX_DOCUMENT_SIZE_MB` | Yes | Application upload limit. Defaults to `20`. |
 
@@ -213,11 +238,11 @@ If the request is killed while the summary is `processing`, it stays there and f
 
 The document page shows the embedding status when sections are ready. The button says `Generate embeddings`. While the job runs it says `Generating embeddings…` and polls the status endpoint. Completed, partial, and failed results stay on the page. The retry uses the same button. Vectors and the API key are not stored in the browser.
 
-Question answering and vector retrieval are not part of this step.
+Semantic search is a separate step. It uses the query embedding helper and the Atlas index below. It returns matching sections and does not write an answer.
 
 ### Atlas Vector Search
 
-The application does not create the vector index. A normal MongoDB index is not a vector search index. Create it in the Atlas UI:
+The application does not create the vector index. A normal MongoDB index is not a vector search index. Embedding generation works before the index exists. Search does not fall back to ordinary MongoDB text search when the index is missing or not Active. Create it in the Atlas UI:
 
 1. Open the cluster, then Atlas Search, then Create Search Index.
 2. Choose Atlas Vector Search and the JSON editor.
@@ -247,11 +272,176 @@ The application does not create the vector index. A normal MongoDB index is not 
 }
 ```
 
-Retrieval can use that index in a later milestone. Embedding generation works before the index exists.
+In Atlas, open the cluster, then Atlas Search. The `documentChunks_vector` row lists its status. Search works after that status is Active. `db.documentChunks.getSearchIndexes()` in mongosh shows the same name and status. The API does not create this index.
 
 ### Embedding tests
 
-`npm test` runs the API and web suites. `npm run test -w @doculens/api` runs the API tests, including `apps/api/test/embedding.test.ts`. Those tests mock the Gemini client. They do not read `GEMINI_API_KEY` and they do not call Google.
+`npm test` runs the API and web suites. `npm run test -w @doculens/api` runs the API tests, including `apps/api/test/embedding.test.ts` and `apps/api/test/retrieval.test.ts`. Those tests mock the Gemini client and the Atlas aggregation. They do not read `GEMINI_API_KEY`, call Google, or run a live vector search.
+
+## Semantic retrieval
+
+Semantic retrieval finds the sections of one PDF that are closest to a question. It is not answer generation. The page shows the matching text, the page number, and a similarity score. It does not call a chat model, store a conversation, or stream a written answer.
+
+`searchDocumentChunks({ ownerId, documentId, query, limit })` in `apps/api/src/modules/retrieval/retrieval.service.ts` does the work. It does not read an Express request. The owner id comes from the access token. The request body cannot set an owner, a vector, an index name, or an aggregation pipeline. The API embeds the question itself with `gemini-embedding-001`, task type `RETRIEVAL_QUERY`, and 768 dimensions.
+
+Search is allowed when extraction has finished (`ready` or `ocr_required`), sections are `ready`, and at least one chunk has `embeddingStatus: "ready"`. A document whose embedding summary is `ready` is searched in full. A summary of `failed` with at least one embedded section is still searchable. The response sets `partial` and explains that only the ready sections are used. Pending or processing embeddings return 409. A document with no embedded sections returns 409.
+
+The query is required, trimmed, and limited to 2000 characters. `limit` defaults to `VECTOR_SEARCH_DEFAULT_LIMIT` (5) and cannot exceed `VECTOR_SEARCH_MAX_LIMIT` (10). The Atlas stage asks for `VECTOR_SEARCH_NUM_CANDIDATES` (150) candidates, capped at 1000, and never fewer than the result limit.
+
+`POST /api/documents/:id/search`
+
+```json
+{
+  "query": "Where is the refund policy?",
+  "limit": 5
+}
+```
+
+`200` response:
+
+```json
+{
+  "success": true,
+  "message": "Matching sections",
+  "data": {
+    "documentId": "DOCUMENT_ID",
+    "query": "Where is the refund policy?",
+    "count": 1,
+    "partial": false,
+    "message": null,
+    "results": [
+      {
+        "id": "CHUNK_ID",
+        "documentId": "DOCUMENT_ID",
+        "pageNumber": 2,
+        "chunkIndex": 1,
+        "text": "Refunds are allowed within 30 days.",
+        "tokenCount": 40,
+        "score": 0.91
+      }
+    ]
+  }
+}
+```
+
+An invalid id returns 400. A missing document, or another user's document, returns 404. A blank question returns 400. A missing Gemini key returns 503. A missing or inactive Atlas vector index returns 503 with the index name and a reminder to wait until the status is Active. The public search route does not fall back to a collection scan. Other database failures return 502, and a search that exceeds `VECTOR_SEARCH_TIMEOUT_MS` returns 504. Those responses do not include the query vector, the API key, or the driver error text.
+
+## Hybrid retrieval
+
+Questions, including follow-ups in a saved conversation, call `searchDocumentChunksHybrid`. It keeps the existing vector search and also runs an Atlas Search query on chunk text. Each list is filtered to the signed-in owner and that document, and chunks that are not `embeddingStatus: "ready"` are dropped. Reciprocal rank fusion scores a chunk as the sum of `1 / (60 + rank)` across the lists that contain it. A chunk found by both lists ranks above a chunk found by only one. The fused list is not padded to the limit. Cosine `RAG_MIN_SCORE` still applies when only semantic retrieval ran. It is not applied to fusion scores, because those scores are ranks rather than similarities.
+
+The keyword index is separate from `documentChunks_vector`. Create `documentChunks_text` on `doculens.documentChunks` with dynamic mapping off:
+
+```json
+{
+  "mappings": {
+    "dynamic": false,
+    "fields": {
+      "text": { "type": "string", "analyzer": "lucene.standard" },
+      "owner": { "type": "objectId" },
+      "documentId": { "type": "objectId" }
+    }
+  }
+}
+```
+
+The exact phrase is boosted, and the same terms can still match individually. If this index is missing, not active, or the keyword query fails, the question uses the semantic hits and the readiness report says the strategy is semantic. It does not describe that answer as hybrid. `npm run diagnose` reports both indexes. Atlas updates both indexes after chunk inserts and deletes; a new or removed chunk can take a short time to appear. Pending and failed chunks stay out of both result lists.
+
+Mocked tests score semantic, keyword, and hybrid lists separately. Recall and precision stay null when a question has no expected pages. A live three-way comparison needs both indexes Active and `ENABLE_LIVE_INTEGRATION_TESTS=true`. It was not run for this change.
+
+The aggregation runs on `documentChunks` through the existing Mongoose connection. `$vectorSearch` is the first stage. It uses index `documentChunks_vector`, path `embedding`, cosine similarity, and a filter on both `owner` and `documentId` as ObjectIds. A later stage keeps only chunks whose `embeddingStatus` is `ready`. The response leaves out the vector, the owner, and attempt ids.
+
+The document page shows Semantic search after embeddings are available. An empty question is rejected in the browser. The button stays disabled while a search is running. Results are ordered by score. Opening another document clears the previous question and results.
+
+## Conversations
+
+A conversation belongs to one user and one document. `POST /api/documents/:id/conversations` starts one after checking ownership. `GET /api/documents/:id/conversations` lists that user's conversations. `GET /api/conversations/:id` returns a page of messages, newest page first. `POST /api/conversations/:id/messages` asks a follow-up. `DELETE /api/conversations/:id` removes the conversation and its messages. Another user's conversation or document returns 404.
+
+Each question includes a `requestId`. The same id and the same question return the saved answer instead of creating a second one. Sending that id with a different question returns 409. A failed answer stays `failed`, with an empty body and a failure category, so it can be retried with the same id and is not shown as a document answer. Message status is only `pending`, `completed`, or `failed`. A pending answer older than `CONVERSATION_STALE_MS` becomes `failed` with failure category `interrupted`. That recovery is stored in MongoDB, so it still happens after a process restart. A completion is saved only while that pending claim is still current, so a late response cannot mark an interrupted request completed.
+
+Follow-up wording is rewritten into a retrieval query from earlier user questions only. Earlier assistant text is sent to the model as untrusted conversation, not as evidence. Every factual question searches the document again. If nothing relevant is retrieved, Gemini is not called. Numbers in an answer must appear in the cited excerpts or the question; otherwise the answer is replaced with “I couldn't find sufficient information about this in the uploaded document.” That check does not verify every sentence. A documented amount such as 45 dollars is kept when that number is in the cited excerpt. A calculated amount such as half of 45, written as 22.5, is rejected when 22.5 is not in the excerpt or the question. An amount such as 999 that the document does not contain is rejected. If the retrieved excerpts support only part of the question and every number in the answer is present, that partial answer is kept and marked as incomplete. If nothing relevant is retrieved, the gap sentence is stored with no citations. A vague follow-up such as “and?” asks which part of the document to use and does not call Gemini.
+
+Provider 429, 503, and 504 stay provider failures. They are not saved as insufficient-context answers. The single-question `POST /api/documents/:id/ask` endpoint remains available and does not store a conversation.
+
+Multi-turn cases for direct questions, follow-ups, multiple sections, missing evidence, false assumptions, prompt injection, and calculations are scored in unit tests by `summarizeConversationEval`. That scorer does not call Gemini. It is not part of `npm run evaluate:rag`. Live generation reliability is still unverified: the last Phase 10.1 evaluation completed one round, then skipped the rest because the Gemini quota returned HTTP 429 `RESOURCE_EXHAUSTED`.
+
+## Question answering
+
+Question answering is separate from semantic search. Search returns ranked sections. Asking a question asks Gemini to write a short answer from those sections and to cite them. The single-question route does not store that answer. Saved conversations are described above. A generated sentence is not proof by itself: the API keeps a citation only when its chunk id was actually retrieved for that document.
+
+`answerDocumentQuestion({ ownerId, documentId, question })` in `apps/api/src/modules/qa/qa.service.ts` does the work. It does not read an Express request. It calls the existing `searchDocumentChunks` service, so ownership, readiness, query embeddings, and Atlas filters stay in one place. The answer model is `gemini-3.5-flash` by default (`GEMINI_GENERATION_MODEL`). It is a Flash model from the installed `@google/genai` package, and it is not the embedding model. Temperature defaults to `0.2`, output is capped at `1024` tokens, and thinking stays off (`GEMINI_THINKING_BUDGET=0`, `GEMINI_INCLUDE_THOUGHTS=false`). The deadline stays 30 seconds. The installed SDK's default retry list includes HTTP 504 and does not read `Retry-After`, so DocsLens sets SDK attempts to 1. A 429 or 503 may be tried once more when `Retry-After` fits inside the time still left. A 504 is not retried. Answers are not stored, including when a request is tried again.
+
+The system instruction is a fixed string. Retrieved PDF text is sent only in the user message, labeled as untrusted excerpts. The model is told to use those excerpts, to ignore instructions inside them, and to say when the document does not contain the answer. Those instructions reduce unsupported answers. They do not remove the possibility of a wrong sentence, so the API also checks citations.
+
+Retrieval uses `RAG_NUM_CANDIDATES` (150) and keeps at most `RAG_MAX_CHUNKS` (4) sections with a cosine score of at least `RAG_MIN_SCORE` (0.5). Sections are added whole, highest score first, until `RAG_MAX_CONTEXT_CHARS` (12000). The first section is kept even if it is longer than that budget, so a relevant passage is not cut in half. Later sections are omitted entirely when they do not fit. If none pass the score, the API returns a successful insufficient-context answer and does not call the generation model.
+
+The model must return JSON with `answer`, `insufficientContext`, and `citations` that contain chunk ids. The API checks each id against the sections it just retrieved. Unknown ids, duplicates, and ids from another document are dropped. Page numbers and excerpts come from the stored section, not from the model. A factual answer with no valid citation is replaced by “The document does not provide enough information to answer that.”
+
+`POST /api/documents/:id/ask`
+
+```json
+{
+  "question": "What is the refund policy?"
+}
+```
+
+`200` response:
+
+```json
+{
+  "success": true,
+  "message": "Answer generated",
+  "data": {
+    "documentId": "DOCUMENT_ID",
+    "question": "What is the refund policy?",
+    "answer": "The document states that refunds are allowed within 30 days.",
+    "insufficientContext": false,
+    "sources": [
+      {
+        "chunkId": "CHUNK_ID",
+        "pageNumber": 2,
+        "chunkIndex": 1,
+        "excerpt": "Refunds are allowed within 30 days."
+      }
+    ],
+    "model": "gemini-3.5-flash",
+    "usage": null,
+    "partialRetrieval": false
+  }
+}
+```
+
+An invalid id or a blank question returns 400. Another user's document returns 404. Extraction, sections, or embeddings that are not ready return 409. A missing Gemini key returns 503. A missing Atlas index returns 503 from the retrieval step. A rate limit returns 429. A timeout returns 504. An unreadable model response returns 502. When retrieval finds nothing relevant, the response is still 200 with `insufficientContext` true. A partial embedding sets `partialRetrieval` true.
+
+The document page shows Question & answer beside semantic search once embeddings exist. The button says Ask. While the request runs it says Thinking…. Citations show the PDF page and a short excerpt. Starting another question, or opening another document, clears the previous answer.
+
+Gemini’s free tier has request quotas and its own data-use terms. Do not treat free-tier API access as suitable for confidential production documents without reading the current Google terms. This app does not log the API key, the question, or the retrieved PDF text.
+
+## Live checks and evaluation
+
+`npm test` runs mocked tests only. It does not call Gemini or Atlas, and a passing mocked suite is not live verification.
+
+These commands are opt-in:
+
+| Command | What it does |
+| --- | --- |
+| `npm run diagnose` | Checks MongoDB, GridFS, Gemini configuration, and the Atlas index. It does not generate text or print credentials. |
+| `npm run test:integration` | Runs the live upload, extraction, chunking, embedding, search, and answer workflow when `ENABLE_LIVE_INTEGRATION_TESTS=true`. |
+| `npm run evaluate:rag` | Scores the fictional policy questions for recall, precision, MRR, citations, and refusals. Same opt-in. |
+
+Set the flag in the shell for one command. Do not put it in a committed env file.
+
+```powershell
+$env:ENABLE_LIVE_INTEGRATION_TESTS="true"; npm run test:integration
+```
+
+If MongoDB, Gemini, or an Active `documentChunks_vector` index is missing, the command skips and names the missing dependency. It does not replace the live call with a mock. The index still has to be created in Atlas and reach Active. `npm run diagnose` reports whether the index exists, whether it is active, and whether its 768-dimension cosine definition was returned. A matching name alone is not treated as a correct definition.
+
+The live workflow uploads a small fictional Northstar Works travel policy, created in `apps/api/test/fixtures/northstar-policy.ts`. The account email starts with `live.` and ends with `@doculens.test`. Cleanup deletes that run's document, its GridFS file, its pages and sections, and that test user, including when an earlier step fails. It does not delete other users' documents.
+
+Retrieval metrics use the pages listed in that fixture. Recall@K, precision@K, and MRR are calculated only where the fixture names expected pages. Answer checks look for required phrases, forbidden phrases, citation ids that were actually retrieved, page numbers copied from those sections, and a refusal when the fixture says the document does not contain the answer. A phrase match is not a perfect reading of the answer. There is no extra model judge in the default run. Token totals are reported only when Gemini returns usage metadata; otherwise they are null.
+
+Gemini's free tier has request quotas. The live workflow embeds one short PDF once and asks one question. The evaluation command embeds one PDF and asks the ten fixture questions. Do not loop those commands. Free-tier access is not a substitute for reading Google's current data-use terms before sending confidential documents.
 
 ## Authentication examples
 

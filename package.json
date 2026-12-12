@@ -7,12 +7,15 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "concurrently -n web,api -c cyan,magenta \"npm run dev:web\" \"npm run dev:api\"",
+    "dev": "concurrently -n web,api,jobs -c cyan,magenta,yellow \"npm run dev:web\" \"npm run dev:api\" \"npm run jobs:work -w @doculens/api\"",
     "dev:web": "npm run dev -w @doculens/web",
     "dev:api": "npm run dev -w @doculens/api",
     "build": "npm run build -w @doculens/web && npm run build -w @doculens/api",
     "lint": "npm run lint -w @doculens/web",
-    "test": "npm run test -w @doculens/api && npm run test -w @doculens/web"
+    "test": "npm run test -w @doculens/api && npm run test -w @doculens/web",
+    "test:integration": "npm run test:integration -w @doculens/api",
+    "evaluate:rag": "npm run evaluate:rag -w @doculens/api",
+    "diagnose": "npm run diagnose -w @doculens/api"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

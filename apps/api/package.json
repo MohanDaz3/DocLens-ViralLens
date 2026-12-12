@@ -8,7 +8,12 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "tsc -p tsconfig.test.json --pretty false && tsx --test test/**/*.test.ts"
+    "test": "tsc -p tsconfig.test.json --pretty false && tsx --test test/**/*.test.ts",
+    "test:integration": "tsx --test --test-concurrency=1 test/integration/live/workflow.live.ts",
+    "evaluate:rag": "tsx scripts/evaluate-rag.ts",
+    "evaluate:answers": "tsx scripts/evaluate-answers.ts",
+    "diagnose": "tsx scripts/diagnose.ts",
+    "jobs:work": "tsx scripts/process-jobs.ts"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
